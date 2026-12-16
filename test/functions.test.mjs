@@ -477,4 +477,30 @@ test("upstream signs a v2 assertion the function can check: bound to the request
     globalThis.fetch = saved;
   }
   assert.match(sent[2].init.headers.authorization, /^Member [A-Za-z0-9_-]{43}$/);
+
+test("the book list is answered here: the function's shape, retired books left out, the same zip rule", async () => {
+  const { db, env } = await memEnv();
+  db.exec(`INSERT INTO members (id, display_name, created_at) VALUES ('e6e6e6e6e6', 'Lister', ${NOW});
+           INSERT INTO book_members (book, member_id, added_at) VALUES ('a-book', 'e6e6e6e6e6', ${NOW}), ('old-book', 'e6e6e6e6e6', ${NOW}), ('test-x', 'e6e6e6e6e6', ${NOW});`);
+  const book = (slug, extra = {}) => ({ slug, title: `T ${slug}`, status: "live", content: { repo: `org/${slug}`, live_branch: "main", drafts_branch: "drafts" }, site: { domain: `${slug}.example.org` }, ...extra });
+  const reg = { books: [book("a-book"), book("old-book", { status: "retired" }), book("not-mine"), book("test-x", { sandbox: true, status: "preview", content: { repo: "org/test-x", live_branch: "main", drafts_branch: "feature/a b" } })] };
+  const { booksAnswer, zipUrl, testing } = await import("../functions/_lib/core.js");
+  const saved = globalThis.fetch;
+  globalThis.fetch = async (url) => (assert.match(String(url), /^https:\/\/raw\.githubusercontent\.com\//), new Response(JSON.stringify(reg)));
+  try {
+    testing.resetRegistry();
+    assert.deepEqual(await booksAnswer(env, "e6e6e6e6e6"), {
+      login: "m-e6e6e6e6e6",
+      books: [
+        { slug: "a-book", title: "T a-book", status: "live", repo: "org/a-book", drafts_branch: "drafts", live_branch: "main", domain: "a-book.example.org", zip: "https://github.com/org/a-book/archive/refs/heads/drafts.zip" },
+        { slug: "test-x", title: "T test-x", status: "preview", repo: "org/test-x", drafts_branch: "feature/a b", live_branch: "main", domain: "test-x.example.org", zip: "https://github.com/org/test-x/archive/refs/heads/feature/a%20b.zip", sandbox: true },
+      ],
+    });
+    // suggest-edit-function author/author-read.js: `.../archive/refs/heads/${encodePath(drafts_branch)}.zip`, encodePath = each segment encodeURIComponent'd.
+    assert.equal(zipUrl(reg.books[3]), `https://github.com/org/test-x/archive/refs/heads/${"feature/a b".split("/").map(encodeURIComponent).join("/")}.zip`);
+    assert.deepEqual(await booksAnswer(env, "nobody0000"), { login: "m-nobody0000", books: [] });
+  } finally {
+    globalThis.fetch = saved;
+    testing.resetRegistry();
+  }
 });

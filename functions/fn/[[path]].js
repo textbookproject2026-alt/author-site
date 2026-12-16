@@ -14,7 +14,7 @@
 //     body; the function reads it back once (/api/internal/assertion), which marks it
 //     used.
 // Publishing is written to the audit log (member, book, time). Bodies are never logged.
-import { audit, bookEntry, booksOf, fail, json, now, onBook, sameSite, session, upstream } from "../_lib/core.js";
+import { audit, bookEntry, booksAnswer, fail, json, now, onBook, sameSite, session, upstream } from "../_lib/core.js";
 
 /** Endpoint -> the methods forwarded. */
 const ROUTES = {
@@ -39,6 +39,7 @@ const methodsOf = (endpoint) => (Object.hasOwn(ROUTES, endpoint) ? ROUTES[endpoi
 const MAX_BODY = 6 * 1024 * 1024;
 
 export async function onRequest({ request, env, params, waitUntil }) {
+  const t0 = Date.now();
   const endpoint = [params.path ?? []].flat().join("/");
   if (!methodsOf(endpoint)?.includes(request.method)) return fail(404, "not found");
   if (!sameSite(request)) return fail(403, "cross-site request");
@@ -74,8 +75,13 @@ export async function onRequest({ request, env, params, waitUntil }) {
     // `book` in the body: the function would read the request as for that book.
     if (request.method !== "GET" && typeof parsed.book === "string") return fail(400, "bad body");
   } else if (bookless) {
-    // On no book (removed from the last one, or a test book removed): an empty list.
-    if (!(await booksOf(env, s.member.id)).length) return json({ login: `m-${s.member.id}`, books: [] });
+    // The list of one's own books is answered here, from this database and the registry:
+    // no round trip to the function. Only if the registry can't be read does it go up.
+    try {
+      return json(await booksAnswer(env, s.member.id), 200, { "server-timing": `local;dur=${Date.now() - t0}` });
+    } catch (err) {
+      console.error(`fn: books answered upstream: ${err.message}`);
+    }
   } else if (!(await onBook(env, s.member.id, book))) {
     return fail(403, "not on this book", "You aren't one of this book's people.");
   }

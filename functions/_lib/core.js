@@ -174,7 +174,7 @@ export async function ipKey(env, request, t = now()) {
 }
 
 /** The salt is per isolate: tests start each day fresh. */
-export const testing = { resetSalt: () => { salted = { day: -1, key: null }; } };
+export const testing = { resetSalt: () => { salted = { day: -1, key: null }; }, resetRegistry: () => { registryCache = null; } };
 
 /** The registry, public (raw GitHub), cached for a minute in this isolate. */
 let registryCache = null;
@@ -191,6 +191,30 @@ export async function bookEntry(slug) {
   if (typeof slug !== "string" || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(slug)) return null;
   const r = await registry();
   return r.books.find((b) => b.slug === slug && b.status !== "retired") ?? null;
+}
+
+/** A book's "Download a copy" link: its drafts as a zip. The same rule as suggest-edit-function author/author-read.js zipUrl (test/functions.test.mjs checks). */
+export const zipUrl = (b) => `https://github.com/${b.content.repo}/archive/refs/heads/${b.content.drafts_branch.split("/").map(encodeURIComponent).join("/")}.zip`;
+
+/**
+ * GET /fn/author-read?what=books, answered here (16 Dec 2026): this database says which
+ * books, the registry what they are. The same shape as the function's answer
+ * (author/author-read.js), retired books left out. Throws if the registry can't be read.
+ */
+export async function booksAnswer(env, id) {
+  const mine = new Set(await booksOf(env, id));
+  const reg = mine.size ? await registry() : { books: [] };
+  return {
+    login: `m-${id}`,
+    books: reg.books
+      .filter((b) => b.status !== "retired" && mine.has(b.slug))
+      .map((b) => ({
+        slug: b.slug, title: b.title, status: b.status, repo: b.content.repo,
+        drafts_branch: b.content.drafts_branch, live_branch: b.content.live_branch,
+        domain: b.site.domain, zip: zipUrl(b),
+        ...(b.sandbox === true ? { sandbox: true } : {}),
+      })),
+  };
 }
 
 /** A book's title as invitations say it: a test book (registry `sandbox: true`) says so. */

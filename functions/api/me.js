@@ -31,10 +31,17 @@ export async function onRequestGet({ request, env, waitUntil }) {
     const v = await p;
     return [v, Date.now() - t];
   };
-  const [[books, tBooks], [is_maintainer, tMaint]] = await Promise.all([
-    timed(adoptOnce(env, m).then(() => booksOf(env, m.id))),
-    timed(testBookMaintainer(env, m.id)),
-  ]);
+  // adoptNewBooks only matters to someone on no book yet: anyone else is answered first.
+  const listed = async () => {
+    const mine = await booksOf(env, m.id);
+    if (mine.length) {
+      waitUntil(adoptOnce(env, m));
+      return mine;
+    }
+    await adoptOnce(env, m);
+    return booksOf(env, m.id);
+  };
+  const [[books, tBooks], [is_maintainer, tMaint]] = await Promise.all([timed(listed()), timed(testBookMaintainer(env, m.id))]);
   return json(
     {
       member: { id: m.id, name: m.display_name, email: m.email, github: m.github, notify: !!m.notify, maintainer: isMaintainer(env, m) },
