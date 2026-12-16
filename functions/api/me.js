@@ -9,26 +9,67 @@
 import { adoptNewBooks, allow, audit, body, booksOf, fail, isMaintainer, json, linkOrigin, mailBody, normEmail, prune, sameSite, sendMail, session, upstream, validEmail } from "../_lib/core.js";
 import { createLink } from "../_lib/links.js";
 
+// Every page load waits on this, so nothing here may hang (16 Dec 2026: "Loading…" for a
+// minute after a sign-in link). The maintainer check (a round trip to the suggest-edit
+// function and back) and adoptNewBooks (a registry fetch) run alongside, are cached per
+// member in this isolate, and the maintainer check gives up after 4 s.
+const MAINTAINER_TTL = 10 * 60_000;
+const ADOPT_TTL = 60 * 60_000;
+const maintainerSeen = new Map();
+const adoptedAt = new Map();
+
 export async function onRequestGet({ request, env, waitUntil }) {
   prune(env, waitUntil);
+  const t0 = Date.now();
   const s = await session(request, env);
   const githubSignin = env.GITHUB_SIGNIN !== "off";
   if (!s) return json({ member: null, githubSignin });
   const m = s.member;
-  await adoptNewBooks(env, m);
-  return json({
-    member: { id: m.id, name: m.display_name, email: m.email, github: m.github, notify: !!m.notify, maintainer: isMaintainer(env, m) },
-    books: await booksOf(env, m.id),
-    is_maintainer: await testBookMaintainer(env, m.id),
-    githubSignin,
-  });
+  const tSession = Date.now() - t0;
+  const timed = async (p) => {
+    const t = Date.now();
+    const v = await p;
+    return [v, Date.now() - t];
+  };
+  const [[books, tBooks], [is_maintainer, tMaint]] = await Promise.all([
+    timed(adoptOnce(env, m).then(() => booksOf(env, m.id))),
+    timed(testBookMaintainer(env, m.id)),
+  ]);
+  return json(
+    {
+      member: { id: m.id, name: m.display_name, email: m.email, github: m.github, notify: !!m.notify, maintainer: isMaintainer(env, m) },
+      books,
+      is_maintainer,
+      githubSignin,
+    },
+    200,
+    { "server-timing": `session;dur=${tSession}, books;dur=${tBooks}, maintainer;dur=${tMaint}, total;dur=${Date.now() - t0}` },
+  );
 }
 
-/** Whether the function lets this member make test books (false if it can't be asked). */
-async function testBookMaintainer(env, id) {
+/** adoptNewBooks at most once an hour per member in this isolate; never fails the page. */
+async function adoptOnce(env, m) {
+  if (!m.github) return;
+  const last = adoptedAt.get(m.id);
+  if (last && Date.now() - last < ADOPT_TTL) return;
   try {
-    return (await upstream(env, id, { endpoint: "maintainer/test-books" })).status === 200;
-  } catch {
+    await adoptNewBooks(env, m);
+    adoptedAt.set(m.id, Date.now());
+  } catch (err) {
+    console.error(`me: adoptNewBooks: ${err.message}`);
+  }
+}
+
+/** Whether the function lets this member make test books (false if it can't be asked in 4 s). */
+async function testBookMaintainer(env, id) {
+  const hit = maintainerSeen.get(id);
+  if (hit && Date.now() - hit.at < MAINTAINER_TTL) return hit.value;
+  try {
+    const value = (await upstream(env, id, { endpoint: "maintainer/test-books", signal: AbortSignal.timeout(4000) })).status === 200;
+    maintainerSeen.set(id, { at: Date.now(), value });
+    return value;
+  } catch (err) {
+    console.error(`me: maintainer check: ${err.message}`);
     return false;
   }
 }

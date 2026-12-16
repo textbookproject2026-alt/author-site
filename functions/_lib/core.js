@@ -202,7 +202,7 @@ export const bookTitle = (entry, fallback = "") => `${entry?.title ?? fallback}$
  * type, this site's origin and "Authorization: Member <id>". Returns the Response; throws
  * if the function can't be reached.
  */
-export async function upstream(env, memberId, { method = "GET", endpoint, params = new URLSearchParams(), bodyText = "", book = "" }) {
+export async function upstream(env, memberId, { method = "GET", endpoint, params = new URLSearchParams(), bodyText = "", book = "", signal }) {
   const id = randomToken();
   const binding = await bindingOf({ method, endpoint, params, bodyText, book });
   await env.DB.prepare("INSERT INTO assertions (id_hash, member_id, book, binding_hash, expires_at) VALUES (?, ?, ?, ?, ?)")
@@ -211,7 +211,7 @@ export async function upstream(env, memberId, { method = "GET", endpoint, params
   const headers = { authorization: `Member ${id}`, origin: SITE, accept: "application/json" };
   if (method !== "GET") headers["content-type"] = "application/json";
   const query = params.toString();
-  return fetch(`${UPSTREAM}/api/${endpoint}${query ? `?${query}` : ""}`, { method, headers, body: method === "GET" ? undefined : bodyText, redirect: "manual" });
+  return fetch(`${UPSTREAM}/api/${endpoint}${query ? `?${query}` : ""}`, { method, headers, body: method === "GET" ? undefined : bodyText, redirect: "manual", signal });
 }
 
 /** Whether a member is the platform's maintainer (the GitHub login in PLATFORM_OWNER). */
