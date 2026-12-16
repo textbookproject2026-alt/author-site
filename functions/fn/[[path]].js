@@ -38,8 +38,15 @@ const methodsOf = (endpoint) => (Object.hasOwn(ROUTES, endpoint) ? ROUTES[endpoi
 /** Word imports go up in parts of a few MB each (the function's own limit is lower). */
 const MAX_BODY = 6 * 1024 * 1024;
 
-export async function onRequest({ request, env, params, waitUntil }) {
+/** Every answer says where its time went (Server-Timing): refusals here are all proxy. */
+export async function onRequest(context) {
   const t0 = Date.now();
+  const res = await handle(context, t0);
+  if (!res.headers.has("server-timing")) res.headers.set("server-timing", `proxy;dur=${Date.now() - t0}, upstream;dur=0`);
+  return res;
+}
+
+async function handle({ request, env, params, waitUntil }, t0) {
   const endpoint = [params.path ?? []].flat().join("/");
   if (!methodsOf(endpoint)?.includes(request.method)) return fail(404, "not found");
   if (!sameSite(request)) return fail(403, "cross-site request");
@@ -78,7 +85,7 @@ export async function onRequest({ request, env, params, waitUntil }) {
     // The list of one's own books is answered here, from this database and the registry:
     // no round trip to the function. Only if the registry can't be read does it go up.
     try {
-      return json(await booksAnswer(env, s.member.id), 200, { "server-timing": `local;dur=${Date.now() - t0}` });
+      return json(await booksAnswer(env, s.member.id), 200, { "server-timing": `proxy;dur=${Date.now() - t0}, upstream;dur=0` });
     } catch (err) {
       console.error(`fn: books answered upstream: ${err.message}`);
     }
@@ -88,6 +95,7 @@ export async function onRequest({ request, env, params, waitUntil }) {
 
   if (Math.random() < 0.02) waitUntil(env.DB.prepare("DELETE FROM assertions WHERE expires_at < ?").bind(now() - 3_600_000).run());
   let res;
+  const tUp = Date.now();
   try {
     res = await upstream(env, s.member.id, { method: request.method, endpoint, params: url.searchParams, bodyText, book });
   } catch {
@@ -109,7 +117,10 @@ export async function onRequest({ request, env, params, waitUntil }) {
     const entry = await bookEntry(book).catch(() => null);
     waitUntil(audit(env, book, s.member, "published", entry?.title ?? book));
   }
-  const out = new Headers({ "cache-control": "no-store" });
+  // Where the time went: this proxy (session, book check, assertion), the function (until
+  // its headers), and the function's own breakdown after them (worker, subrequests).
+  const timing = `proxy;dur=${tUp - t0}, upstream;dur=${Date.now() - tUp}${res.headers.get("server-timing") ? `, ${res.headers.get("server-timing")}` : ""}`;
+  const out = new Headers({ "cache-control": "no-store", "server-timing": timing });
   for (const h of ["content-type", "x-registry-version", "x-function-version", "retry-after"]) {
     const v = res.headers.get(h);
     if (v) out.set(h, v);

@@ -9,7 +9,7 @@
 // POST /api/members { book, action: "set-email", member, email }   (a member who has none:
 //        a link goes to that address; it becomes theirs when it's opened)
 import {
-  allow, audit, body, bookEntry, bookTitle, cleanName, fail, isMaintainer, json, linkOrigin, mailBody, normEmail, now, onBook, sameSite, sendMail, session, validEmail,
+  PROBE_MEMBER_ID, allow, audit, body, bookEntry, bookTitle, cleanName, fail, isMaintainer, json, linkOrigin, mailBody, normEmail, now, onBook, sameSite, sendMail, session, validEmail,
 } from "../_lib/core.js";
 import { createLink, markNotMailed } from "../_lib/links.js";
 import { requestSync, syncStatus } from "../_lib/sync.js";
@@ -35,10 +35,10 @@ export async function onRequestGet({ request, env }) {
   if (error) return error;
   const [{ results: members }, { results: invites }, { results: log }] = await Promise.all([
     env.DB.prepare(
-      "SELECT m.id, m.display_name, m.github, m.email IS NOT NULL AS has_email FROM book_members b JOIN members m ON m.id = b.member_id WHERE b.book = ? ORDER BY m.display_name COLLATE NOCASE",
-    ).bind(book).all(),
+      "SELECT m.id, m.display_name, m.github, m.email IS NOT NULL AS has_email FROM book_members b JOIN members m ON m.id = b.member_id WHERE b.book = ? AND m.id <> ? ORDER BY m.display_name COLLATE NOCASE",
+    ).bind(book, PROBE_MEMBER_ID).all(),
     env.DB.prepare("SELECT name, email, expires_at FROM links WHERE kind = 'invite' AND book = ? AND used_at IS NULL AND expires_at > ? ORDER BY created_at DESC").bind(book, now()).all(),
-    env.DB.prepare("SELECT at, actor_name, action, subject_name FROM audit WHERE book = ? ORDER BY at DESC, id DESC LIMIT 30").bind(book).all(),
+    env.DB.prepare("SELECT at, actor_name, action, subject_name FROM audit WHERE book = ? AND actor_id IS NOT ? ORDER BY at DESC, id DESC LIMIT 30").bind(book, PROBE_MEMBER_ID).all(),
   ]);
   return json({
     // github: so Drafts can say who made a change GitHub knows only by login (never shown).
@@ -99,8 +99,8 @@ export async function onRequestPost({ request, env, waitUntil }) {
     // One statement checks a book keeps someone and removes: two people removing each
     // other at once can't leave it empty.
     const gone = await env.DB.prepare(
-      "DELETE FROM book_members WHERE book = ? AND member_id = ? AND (SELECT COUNT(*) FROM book_members WHERE book = ?) > 1",
-    ).bind(book, who.id, book).run();
+      "DELETE FROM book_members WHERE book = ? AND member_id = ? AND (SELECT COUNT(*) FROM book_members WHERE book = ? AND member_id <> ?) > 1",
+    ).bind(book, who.id, book, PROBE_MEMBER_ID).run();
     if (!gone.meta.changes) return fail(409, "last person", "A book needs at least one person on it.");
     // At once: signed out everywhere, their links and pending requests void.
     const statements = [
