@@ -391,3 +391,42 @@ test("an invitation whose link is gone (a test book removed, or used) is no long
   assert.equal(info.status, 410);
   assert.match((await info.json()).userMessage, /^This invitation is no longer valid\./);
 });
+
+test("GET /api/me answers within 4.5 s when the suggest-edit function never does: is_maintainer false, the books listed", { timeout: 15000 }, async () => {
+  // In process, not under wrangler: the upstream is a constant, so fetch is what hangs.
+  // D1 is node:sqlite with the migrations applied.
+  const { DatabaseSync } = await import("node:sqlite");
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const db = new DatabaseSync(":memory:");
+  for (const f of readdirSync(`${ROOT}migrations`).sort()) db.exec(readFileSync(`${ROOT}migrations/${f}`, "utf8"));
+  const stmt = (q, args = []) => ({
+    bind: (...a) => stmt(q, a),
+    first: async () => db.prepare(q).get(...args) ?? null,
+    all: async () => ({ results: db.prepare(q).all(...args) }),
+    run: async () => db.prepare(q).run(...args),
+  });
+  const env = { DB: { prepare: (q) => stmt(q), batch: async () => [] }, PLATFORM_OWNER: "textbookproject2026-alt" };
+  const t = token();
+  db.exec(`INSERT INTO members (id, display_name, email, github, created_at) VALUES ('c3c3c3c3c3', 'Hang', 'hang@example.org', 'hang-test', ${NOW});
+           INSERT INTO book_members (book, member_id, added_at) VALUES ('platform-test-book', 'c3c3c3c3c3', ${NOW});
+           INSERT INTO sessions (id_hash, member_id, created_at, expires_at, sid, last_active) VALUES ('${sha(t)}', 'c3c3c3c3c3', ${Date.now()}, ${Date.now() + 900000}, 'abcdabcdabcdabcd', ${Date.now()});`);
+  const saved = globalThis.fetch;
+  globalThis.fetch = (url, init = {}) =>
+    String(url).startsWith("https://raw.githubusercontent.com/")
+      ? Promise.resolve(new Response(JSON.stringify({ books: [] })))
+      : new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(init.signal.reason))); // never answers
+  try {
+    const { onRequestGet } = await import("../functions/api/me.js");
+    const started = Date.now();
+    const res = await onRequestGet({ request: new Request("https://author.confused4now.org/api/me", { headers: { cookie: `__Host-tb_session=${t}` } }), env, waitUntil: () => {} });
+    const took = Date.now() - started;
+    assert.equal(res.status, 200);
+    assert.ok(took < 4500, `took ${took} ms`);
+    const me = await res.json();
+    assert.equal(me.is_maintainer, false);
+    assert.deepEqual(me.books, ["platform-test-book"]);
+    assert.match(res.headers.get("server-timing"), /maintainer;dur=\d+/);
+  } finally {
+    globalThis.fetch = saved;
+  }
+});
