@@ -477,6 +477,7 @@ test("upstream signs a v2 assertion the function can check: bound to the request
     globalThis.fetch = saved;
   }
   assert.match(sent[2].init.headers.authorization, /^Member [A-Za-z0-9_-]{43}$/);
+});
 
 test("the book list is answered here: the function's shape, retired books left out, the same zip rule", async () => {
   const { db, env } = await memEnv();
