@@ -28,9 +28,6 @@ for (const [label, viewport] of [["desktop", { width: 1100, height: 900 }], ["ph
     const context = await browser.newContext({ viewport, colorScheme: scheme, deviceScaleFactor: 1 });
     const stub = createStub({ siteOrigin: origin });
     await stub.install(context);
-    // Let the real Google Fonts through, so the screenshots show the real faces.
-    await context.unroute("https://fonts.googleapis.com/**");
-    await context.unroute("https://fonts.gstatic.com/**");
     const page = await context.newPage();
     const shot = async (name) => {
       await page.waitForLoadState("networkidle");
