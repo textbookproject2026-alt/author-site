@@ -11,7 +11,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { rmSync } from "node:fs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -392,9 +392,8 @@ test("an invitation whose link is gone (a test book removed, or used) is no long
   assert.match((await info.json()).userMessage, /^This invitation is no longer valid\./);
 });
 
-test("GET /api/me answers within 4.5 s when the suggest-edit function never does: is_maintainer false, the books listed", { timeout: 15000 }, async () => {
-  // In process, not under wrangler: the upstream is a constant, so fetch is what hangs.
-  // D1 is node:sqlite with the migrations applied.
+/** The functions in process: D1 is node:sqlite with the migrations applied. */
+async function memEnv(extra = {}) {
   const { DatabaseSync } = await import("node:sqlite");
   const { readdirSync, readFileSync } = await import("node:fs");
   const db = new DatabaseSync(":memory:");
@@ -405,7 +404,12 @@ test("GET /api/me answers within 4.5 s when the suggest-edit function never does
     all: async () => ({ results: db.prepare(q).all(...args) }),
     run: async () => db.prepare(q).run(...args),
   });
-  const env = { DB: { prepare: (q) => stmt(q), batch: async () => [] }, PLATFORM_OWNER: "textbookproject2026-alt" };
+  return { db, env: { DB: { prepare: (q) => stmt(q), batch: (list) => Promise.all(list.map((x) => x.all())) }, PLATFORM_OWNER: "textbookproject2026-alt", ...extra } };
+}
+
+test("GET /api/me answers within 4.5 s when the suggest-edit function never does: is_maintainer false, the books listed", { timeout: 15000 }, async () => {
+  // In process, not under wrangler: the upstream is a constant, so fetch is what hangs.
+  const { db, env } = await memEnv();
   const t = token();
   db.exec(`INSERT INTO members (id, display_name, email, github, created_at) VALUES ('c3c3c3c3c3', 'Hang', 'hang@example.org', 'hang-test', ${NOW});
            INSERT INTO book_members (book, member_id, added_at) VALUES ('platform-test-book', 'c3c3c3c3c3', ${NOW});
@@ -429,4 +433,48 @@ test("GET /api/me answers within 4.5 s when the suggest-edit function never does
   } finally {
     globalThis.fetch = saved;
   }
+});
+
+test("upstream signs a v2 assertion the function can check: bound to the request, the member's books, a minute", async () => {
+  const SECRET = "s".repeat(43);
+  const { db, env } = await memEnv({ ASSERTION_SECRET: SECRET });
+  db.exec(`INSERT INTO members (id, display_name, email, github, created_at) VALUES ('e5e5e5e5e5', 'Signer', 's@example.org', NULL, ${NOW});
+           INSERT INTO book_members (book, member_id, added_at) VALUES ('platform-test-book', 'e5e5e5e5e5', ${NOW}), ('test-other', 'e5e5e5e5e5', ${NOW});`);
+  const { upstream, bindingOf } = await import("../functions/_lib/core.js");
+  const sent = [];
+  const saved = globalThis.fetch;
+  globalThis.fetch = async (url, init) => (sent.push({ url: String(url), init }), new Response("{}"));
+  try {
+    const params = new URLSearchParams("what=tree&book=platform-test-book");
+    await upstream(env, "e5e5e5e5e5", { endpoint: "author-read", params, book: "platform-test-book" });
+    await upstream(env, "e5e5e5e5e5", { endpoint: "maintainer/test-books" });
+    await assert.rejects(upstream(env, "e5e5e5e5e5", { endpoint: "author-read", params, book: "ontology-x" }), /not on this book/);
+  } finally {
+    globalThis.fetch = saved;
+  }
+  const read = (auth) => {
+    const [, v, p, sig] = /^Member (v2)\.([^.]+)\.([^.]+)$/.exec(auth);
+    assert.equal(v, "v2");
+    // Checked exactly as suggest-edit-function lib/member.mjs readSigned does.
+    assert.equal(createHmac("sha256", SECRET).update(p).digest("base64url"), sig);
+    return JSON.parse(Buffer.from(p, "base64url").toString("utf8"));
+  };
+  const one = read(sent[0].init.headers.authorization);
+  assert.deepEqual({ ...one, exp: 0 }, { id: "e5e5e5e5e5", name: "Signer", github: null, book: "platform-test-book", books: ["platform-test-book"], exp: 0,
+    binding: await bindingOf({ method: "GET", endpoint: "author-read", params: new URLSearchParams("what=tree&book=platform-test-book"), bodyText: "", book: "platform-test-book" }) });
+  assert.ok(one.exp > Date.now() && one.exp <= Date.now() + 60_000);
+  assert.deepEqual(read(sent[1].init.headers.authorization).books, ["platform-test-book", "test-other"], "for no book: all of theirs");
+  assert.equal(sent.length, 2, "not on the book: nothing sent");
+  // The single-use row is still written (a rollback to the read-back works).
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM assertions WHERE member_id = 'e5e5e5e5e5'").get().n, 3);
+  // Without the secret (a preview): the old form.
+  const { env: bare, db: db2 } = await memEnv();
+  db2.exec(`INSERT INTO members (id, display_name, created_at) VALUES ('e5e5e5e5e5', 'Signer', ${NOW});`);
+  globalThis.fetch = async (url, init) => (sent.push({ init }), new Response("{}"));
+  try {
+    await upstream(bare, "e5e5e5e5e5", { endpoint: "maintainer/test-books" });
+  } finally {
+    globalThis.fetch = saved;
+  }
+  assert.match(sent[2].init.headers.authorization, /^Member [A-Za-z0-9_-]{43}$/);
 });
