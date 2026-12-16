@@ -302,6 +302,13 @@ test("fonts: interface in Source Sans 3, a chapter's text in Source Serif 4", as
   const font = (sel) => page.locator(sel).first().evaluate((n) => getComputedStyle(n).fontFamily);
   assert.match(await font("h1"), /^"Source Sans 3"/);
   assert.match(await font(".preview p"), /^"Source Serif 4"/);
+  // The faces themselves, from this site (site/fonts/): nothing from Google or any other host.
+  await page.evaluate(() => document.fonts.ready);
+  const loaded = await page.evaluate(() => [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replace(/"/g, "")));
+  assert.ok(loaded.includes("Source Sans 3") && loaded.includes("Source Serif 4"), loaded.join(", "));
+  const fonts = await page.evaluate(() => performance.getEntriesByType("resource").map((e) => e.name).filter((u) => /\.woff2|fonts\.css|fonts\.g/.test(u)));
+  assert.ok(fonts.length > 0);
+  assert.deepEqual(fonts.filter((u) => !u.startsWith(`${origin}/fonts/`)), []);
 });
 
 const CH1_PATH = "chapters/chapter-01.md";

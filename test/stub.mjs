@@ -1,7 +1,7 @@
 // Stubs for everything the site talks to, installed as Playwright routes on the
 // browser context (so the sign-in popup gets them too): the author endpoints and
 // github-auth on the function, GitHub's public API and markdown renderer, raw files
-// (the registry, pictures), the drafts preview's marker, and Google Fonts.
+// (the registry, pictures), and the drafts preview's marker.
 //
 // The author endpoints answer in the shapes suggest-edit-function's tests pin. Every
 // request is recorded, so a test can assert what the page sent.
@@ -487,8 +487,6 @@ export function createStub({ siteOrigin }) {
     await context.route("https://drafts.a-book.pages.dev/**", (route) => route.fulfill({
       status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" },
       body: JSON.stringify({ slug: "a-book", branch: "drafts", book_commit: HEAD }) }));
-    await context.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ status: 200, contentType: "text/css", body: "" }));
-    await context.route("https://fonts.gstatic.com/**", (route) => route.fulfill({ status: 404, body: "" }));
     await context.route("https://avatars.githubusercontent.com/**", (route) => route.fulfill({ status: 200, contentType: "image/png", body: PNG }));
   }
 
