@@ -402,7 +402,7 @@ async function memEnv(extra = {}) {
     bind: (...a) => stmt(q, a),
     first: async () => db.prepare(q).get(...args) ?? null,
     all: async () => ({ results: db.prepare(q).all(...args) }),
-    run: async () => db.prepare(q).run(...args),
+    run: async () => ({ meta: { changes: Number(db.prepare(q).run(...args).changes) } }),
   });
   return { db, env: { DB: { prepare: (q) => stmt(q), batch: (list) => Promise.all(list.map((x) => x.all())) }, PLATFORM_OWNER: "textbookproject2026-alt", ...extra } };
 }
@@ -477,4 +477,80 @@ test("upstream signs a v2 assertion the function can check: bound to the request
     globalThis.fetch = saved;
   }
   assert.match(sent[2].init.headers.authorization, /^Member [A-Za-z0-9_-]{43}$/);
+});
+
+test("the book list is answered here: the function's shape, retired books left out, the same zip rule", async () => {
+  const { db, env } = await memEnv();
+  db.exec(`INSERT INTO members (id, display_name, created_at) VALUES ('e6e6e6e6e6', 'Lister', ${NOW});
+           INSERT INTO book_members (book, member_id, added_at) VALUES ('a-book', 'e6e6e6e6e6', ${NOW}), ('old-book', 'e6e6e6e6e6', ${NOW}), ('test-x', 'e6e6e6e6e6', ${NOW});`);
+  const book = (slug, extra = {}) => ({ slug, title: `T ${slug}`, status: "live", content: { repo: `org/${slug}`, live_branch: "main", drafts_branch: "drafts" }, site: { domain: `${slug}.example.org` }, ...extra });
+  const reg = { books: [book("a-book"), book("old-book", { status: "retired" }), book("not-mine"), book("test-x", { sandbox: true, status: "preview", content: { repo: "org/test-x", live_branch: "main", drafts_branch: "feature/a b" } })] };
+  const { booksAnswer, zipUrl, testing } = await import("../functions/_lib/core.js");
+  const saved = globalThis.fetch;
+  globalThis.fetch = async (url) => (assert.match(String(url), /^https:\/\/raw\.githubusercontent\.com\//), new Response(JSON.stringify(reg)));
+  try {
+    testing.resetRegistry();
+    assert.deepEqual(await booksAnswer(env, "e6e6e6e6e6"), {
+      login: "m-e6e6e6e6e6",
+      books: [
+        { slug: "a-book", title: "T a-book", status: "live", repo: "org/a-book", drafts_branch: "drafts", live_branch: "main", domain: "a-book.example.org", zip: "https://github.com/org/a-book/archive/refs/heads/drafts.zip" },
+        { slug: "test-x", title: "T test-x", status: "preview", repo: "org/test-x", drafts_branch: "feature/a b", live_branch: "main", domain: "test-x.example.org", zip: "https://github.com/org/test-x/archive/refs/heads/feature/a%20b.zip", sandbox: true },
+      ],
+    });
+    // suggest-edit-function author/author-read.js: `.../archive/refs/heads/${encodePath(drafts_branch)}.zip`, encodePath = each segment encodeURIComponent'd.
+    assert.equal(zipUrl(reg.books[3]), `https://github.com/org/test-x/archive/refs/heads/${"feature/a b".split("/").map(encodeURIComponent).join("/")}.zip`);
+    assert.deepEqual(await booksAnswer(env, "nobody0000"), { login: "m-nobody0000", books: [] });
+  } finally {
+    globalThis.fetch = saved;
+    testing.resetRegistry();
+  }
+});
+
+test("the uptime probe is no person: not in People or its log, not in the registry's people, never emailed, never 'the last person'", async () => {
+  const { db, env } = await memEnv({ RESEND_API_KEY: "re_test", MAIL_FROM: "x@example.org" });
+  const { PROBE_MEMBER_ID } = await import("../functions/_lib/core.js");
+  const t = token();
+  db.exec(`INSERT INTO members (id, display_name, email, github, notify, created_at) VALUES ('${PROBE_MEMBER_ID}', 'Uptime probe', NULL, NULL, 0, ${NOW}), ('e7e7e7e7e7', 'Real Person', 'real@example.org', NULL, 1, ${NOW});
+           INSERT INTO book_members (book, member_id, added_at) VALUES ('test-proof-of-concept', '${PROBE_MEMBER_ID}', ${NOW}), ('test-proof-of-concept', 'e7e7e7e7e7', ${NOW});
+           INSERT INTO audit (book, at, actor_id, actor_name, action, subject_name) VALUES ('test-proof-of-concept', ${NOW}, '${PROBE_MEMBER_ID}', 'Uptime probe', 'published', 'Proof'), ('test-proof-of-concept', ${NOW}, 'e7e7e7e7e7', 'Real Person', 'invited', 'Someone');
+           INSERT INTO sessions (id_hash, member_id, created_at, expires_at, sid, last_active) VALUES ('${sha(t)}', 'e7e7e7e7e7', ${NOW}, ${NOW + 900000}, 'abababababababab', ${NOW});`);
+  const mails = [];
+  const saved = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("https://api.resend.com/")) mails.push(JSON.parse(init.body));
+    if (String(url).startsWith("https://raw.githubusercontent.com/"))
+      return new Response(JSON.stringify({ books: [{ slug: "test-proof-of-concept", title: "Proof", status: "live", content: { repo: "o/r", live_branch: "main", drafts_branch: "drafts" }, site: { domain: "p.example.org" } }] }));
+    return new Response("{}");
+  };
+  const { testing } = await import("../functions/_lib/core.js");
+  testing.resetRegistry();
+  try {
+    const cookie = `__Host-tb_session=${t}`;
+    const people = await (await (await import("../functions/api/members.js")).onRequestGet({ request: new Request("https://author.confused4now.org/api/members?book=test-proof-of-concept", { headers: { cookie } }), env })).json();
+    assert.deepEqual(people.members.map((m) => m.name), ["Real Person"]);
+    assert.deepEqual(people.log.map((l) => l.text), ["Real Person invited Someone"]);
+    const reg = await (await (await import("../functions/api/internal/members.js")).onRequestGet({ request: new Request("https://author.confused4now.org/api/internal/members?book=test-proof-of-concept"), env })).json();
+    assert.deepEqual(reg.members, [{ id: "m-e7e7e7e7e7", name: "Real Person" }]);
+    // The real person is the book's last person: the probe doesn't count.
+    const { onRequestPost } = await import("../functions/api/members.js");
+    const remove = await onRequestPost({ request: new Request("https://author.confused4now.org/api/members", { method: "POST", headers: { cookie, origin: "https://author.confused4now.org", "x-author-site": "1", "content-type": "application/json" }, body: JSON.stringify({ book: "test-proof-of-concept", action: "remove", member: "e7e7e7e7e7" }) }), env, waitUntil: () => {} });
+    assert.equal(remove.status, 409);
+    // A new session for the probe (none is ever made this way, but if it were): no new-browser email.
+    const { startSession } = await import("../functions/_lib/signin.js");
+    const later = [];
+    await startSession(env, PROBE_MEMBER_ID, new Request("https://author.confused4now.org/", { headers: { "user-agent": "c4n-uptime-probe" } }), (p) => later.push(p));
+    await Promise.all(later);
+    assert.deepEqual(mails, []);
+  } finally {
+    globalThis.fetch = saved;
+    testing.resetRegistry();
+  }
+});
+
+test("every /fn/* answer carries Server-Timing: proxy and upstream", async () => {
+  const { onRequest } = await import("../functions/fn/[[path]].js");
+  const { env } = await memEnv();
+  const ctx = (path, headers = {}) => ({ request: new Request(`https://author.confused4now.org/fn/${path}`, { headers: { "x-author-site": "1", "sec-fetch-site": "same-origin", ...headers } }), env, params: { path: path.split("?")[0].split("/") }, waitUntil: () => {} });
+  for (const res of [await onRequest(ctx("author-read?what=books")), await onRequest(ctx("nope"))])
+    assert.match(res.headers.get("server-timing"), /^proxy;dur=\d+, upstream;dur=\d+/);
 });
