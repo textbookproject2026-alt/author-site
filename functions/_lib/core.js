@@ -197,21 +197,47 @@ export async function bookEntry(slug) {
 export const bookTitle = (entry, fallback = "") => `${entry?.title ?? fallback}${entry?.sandbox === true ? " (test book)" : ""}`;
 
 /**
- * One request to the suggest-edit function as `memberId`: a single-use assertion bound
- * to exactly this request (fn/[[path]].js explains), then the fetch, with only a content
- * type, this site's origin and "Authorization: Member <id>". Returns the Response; throws
- * if the function can't be reached.
+ * One request to the suggest-edit function as `memberId`. Since 16 Dec 2026 it carries a
+ * signed assertion (suggest-edit-function lib/member.mjs): "Authorization: Member
+ * v2.<payload>.<sig>", payload = base64url JSON { id, name, github, book, books, binding,
+ * exp }, sig = base64url HMAC-SHA-256 with ASSERTION_SECRET. The function checks it
+ * itself, with no read-back here (that round trip stalled now and then). Before signing,
+ * the member must still be on `book` (or, for no book, the assertion lists their books).
+ * The single-use row is still written for one release, so rolling this site back to the
+ * read-back still works (remove with the read-back, 6 Jan 2027). Without the secret (a
+ * preview), only the row and its id go, as before. The fetch carries only a content type,
+ * this site's origin and the assertion. Returns the Response; throws if the function
+ * can't be reached, or if the member is no longer on the book (a 403 from the caller's
+ * own check has already caught that, so it is a race).
  */
 export async function upstream(env, memberId, { method = "GET", endpoint, params = new URLSearchParams(), bodyText = "", book = "", signal }) {
   const id = randomToken();
   const binding = await bindingOf({ method, endpoint, params, bodyText, book });
-  await env.DB.prepare("INSERT INTO assertions (id_hash, member_id, book, binding_hash, expires_at) VALUES (?, ?, ?, ?, ?)")
-    .bind(await hash(id), memberId, book, binding, now() + ASSERTION_SECONDS * 1000)
-    .run();
-  const headers = { authorization: `Member ${id}`, origin: SITE, accept: "application/json" };
+  const exp = now() + ASSERTION_SECONDS * 1000;
+  const [, who, on] = await env.DB.batch([
+    env.DB.prepare("INSERT INTO assertions (id_hash, member_id, book, binding_hash, expires_at) VALUES (?, ?, ?, ?, ?)").bind(await hash(id), memberId, book, binding, exp),
+    env.DB.prepare("SELECT id, display_name, github FROM members WHERE id = ?").bind(memberId),
+    env.DB.prepare("SELECT book FROM book_members WHERE member_id = ? ORDER BY book").bind(memberId),
+  ]);
+  let auth = `Member ${id}`;
+  const m = who.results[0];
+  const books = on.results.map((r) => r.book);
+  if (env.ASSERTION_SECRET && m) {
+    if (book && !books.includes(book)) throw new Error("not on this book");
+    const payload = { id: m.id, name: m.display_name, github: m.github ?? null, book, books: book ? [book] : books, binding, exp };
+    auth = `Member ${await signAssertion(env.ASSERTION_SECRET, payload)}`;
+  }
+  const headers = { authorization: auth, origin: SITE, accept: "application/json" };
   if (method !== "GET") headers["content-type"] = "application/json";
   const query = params.toString();
   return fetch(`${UPSTREAM}/api/${endpoint}${query ? `?${query}` : ""}`, { method, headers, body: method === "GET" ? undefined : bodyText, redirect: "manual", signal });
+}
+
+/** "v2.<base64url JSON>.<base64url HMAC-SHA-256 of that>", as the function checks it. */
+export async function signAssertion(secret, payload) {
+  const p = b64url(new TextEncoder().encode(JSON.stringify(payload)));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return `v2.${p}.${b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(p))))}`;
 }
 
 /** Whether a member is the platform's maintainer (the GitHub login in PLATFORM_OWNER). */
