@@ -157,6 +157,9 @@ test("invite: a copied link only sends the invitation to the address; from the i
   const people = await (await get("/api/members?book=platform-test-book", { cookie: alec })).json();
   const tm = people.members.find((m) => m.name === "Test Member");
   assert.ok(tm && tm.hasEmail);
+  // New to the platform: the digest is no change to them, so no explanation is owed.
+  assert.deepEqual(rows("SELECT digest_explained AS e FROM members WHERE email = 'test.member@example.org'"), [{ e: 1 }]);
+  assert.deepEqual(rows(`SELECT digest_explained AS e FROM members WHERE id = '${ALEC.id}'`), [{ e: 0 }], "an existing member is still owed it");
   assert.deepEqual(people.log.slice(0, 2).map((l) => l.text), ["Test Member joined", "Alec Gordon invited Test Member"]);
   assert.equal(rows(`SELECT email FROM members WHERE id = '${tm.id}'`)[0].email, "test.member@example.org", "emails are lower-cased");
   // Not on another book.
@@ -553,4 +556,275 @@ test("every /fn/* answer carries Server-Timing: proxy and upstream", async () =>
   const ctx = (path, headers = {}) => ({ request: new Request(`https://author.confused4now.org/fn/${path}`, { headers: { "x-author-site": "1", "sec-fetch-site": "same-origin", ...headers } }), env, params: { path: path.split("?")[0].split("/") }, waitUntil: () => {} });
   for (const res of [await onRequest(ctx("author-read?what=books")), await onRequest(ctx("nope"))])
     assert.match(res.headers.get("server-timing"), /^proxy;dur=\d+, upstream;dur=\d+/);
+});
+
+// --- reader-item emails: queued for the daily digest, or sent at once (17 Dec 2026) ---
+
+/**
+ * A book with four people: Daily (the default digest), Each (each one as it comes),
+ * Off (no emails) and Nomail (no address). fetch answers the registry, the suggest-edit
+ * function's mode=item from `items` (number -> item, or a status), and Resend (into
+ * `mails`, or 500 while `resendDown`).
+ */
+async function readerWorld(extra = {}) {
+  const { db, env } = await memEnv({ RESEND_API_KEY: "re_test", MAIL_FROM: "x@example.org", DIGEST_HOUR: "0", ...extra });
+  const x = extra.explained ?? 1; // digest_explained: 0 for "the first email since the switch"
+  db.exec(`INSERT INTO members (id, display_name, email, github, notify, digest, created_at, digest_explained) VALUES
+             ('d1d1d1d1d1', 'Daily', 'daily@example.org', 'daily-gh', 1, 1, ${NOW}, ${x}),
+             ('e1e1e1e1e1', 'Each', 'each@example.org', 'each-gh', 1, 0, ${NOW}, ${x}),
+             ('f1f1f1f1f1', 'Off', 'off@example.org', 'off-gh', 0, 1, ${NOW}, ${x}),
+             ('a9a9a9a9a9', 'Nomail', NULL, NULL, 1, 1, ${NOW}, ${x});
+           INSERT INTO book_members (book, member_id, added_at) VALUES ('a-book', 'd1d1d1d1d1', ${NOW}), ('b-book', 'd1d1d1d1d1', ${NOW}),
+             ('a-book', 'e1e1e1e1e1', ${NOW}), ('a-book', 'f1f1f1f1f1', ${NOW}), ('a-book', 'a9a9a9a9a9', ${NOW});`);
+  const w = { db, env, mails: [], items: {}, resendDown: false, synced: [], checks: 0 };
+  const book = (slug, title) => ({ slug, title, status: "live", content: { repo: `org/${slug}`, live_branch: "main", drafts_branch: "drafts" }, site: { domain: `${slug}.example.org` } });
+  w.fetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    if (u.hostname === "raw.githubusercontent.com") return new Response(JSON.stringify({ books: [book("a-book", "A Book"), book("b-book", "B Book")] }));
+    if (u.hostname === "api.resend.com") {
+      if (w.resendDown) return new Response("{}", { status: 500 });
+      w.mails.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ id: "m" }));
+    }
+    if (u.pathname === "/api/page-revision") {
+      w.checks++;
+      const it = w.items[u.searchParams.get("number")];
+      if (typeof it === "number") return new Response("{}", { status: it });
+      return it ? new Response(JSON.stringify({ number: Number(u.searchParams.get("number")), kind: "note", summary: "", state: "open", ...it })) : new Response("{}", { status: 404 });
+    }
+    if (u.pathname === "/api/author-sync") return (w.synced.push(JSON.parse(init.body).book), new Response("{}"));
+    if (u.pathname === "/api/maintainer/test-books") return new Response("{}", { status: 403 });
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  w.run = async (fn) => {
+    const saved = globalThis.fetch;
+    globalThis.fetch = w.fetch;
+    const { testing } = await import("../functions/_lib/core.js");
+    testing.resetRegistry();
+    testing.resetSalt();
+    try {
+      return await fn();
+    } finally {
+      globalThis.fetch = saved;
+      testing.resetRegistry();
+    }
+  };
+  w.notify = async (book, number) => {
+    const { onRequestPost } = await import("../functions/api/internal/notify.js");
+    const req = new Request("https://author.confused4now.org/api/internal/notify", { method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.9" }, body: JSON.stringify({ book, number }) });
+    return w.run(async () => (await onRequestPost({ request: req, env })).json());
+  };
+  w.digest = async () => {
+    const { onRequestPost } = await import("../functions/api/internal/digest.js");
+    return w.run(async () => (await onRequestPost({ request: new Request("https://author.confused4now.org/api/internal/digest", { method: "POST" }), env })).json());
+  };
+  w.queue = () => db.prepare("SELECT member_id, book, number, kind, summary, paragraph FROM digest_queue ORDER BY member_id, book, number").all().map((r) => ({ ...r }));
+  w.day = (id) => db.prepare("SELECT digest_day FROM members WHERE id = ?").get(id).digest_day;
+  w.explained = (id) => db.prepare("SELECT digest_explained AS e FROM members WHERE id = ?").get(id).e;
+  return w;
+}
+
+test("notify: digest members are queued (no email), 'each one' members emailed now, emails-off and no-address members nothing; a repeat does nothing", async () => {
+  const w = await readerWorld();
+  w.items[5] = { kind: "edit", summary: "Fix a typo", paragraph: { n: 3, url: "x" } };
+  assert.deepEqual(await w.notify("a-book", 5), { ok: true, sent: 1, queued: 1 });
+  assert.deepEqual(w.queue(), [{ member_id: "d1d1d1d1d1", book: "a-book", number: 5, kind: "edit", summary: "Fix a typo", paragraph: 3 }]);
+  assert.deepEqual(w.mails.map((m) => [m.to[0], m.subject]), [["each@example.org", "A reader proposed an edit to A Book"]]);
+  assert.doesNotMatch(w.mails[0].text, /urgent/);
+  assert.deepEqual(await w.notify("a-book", 5), { ok: true, sent: 0, queued: 0 });
+  assert.equal(w.mails.length, 1);
+  assert.equal(w.queue().length, 1);
+});
+
+test("notify: an urgent item is emailed at once to everyone with emails on, marked urgent, and queued for nobody", async () => {
+  const w = await readerWorld();
+  w.items[6] = { kind: "suggestion", summary: "Wrong date", urgent: true };
+  assert.deepEqual(await w.notify("a-book", 6), { ok: true, sent: 2, queued: 0 });
+  assert.deepEqual(w.mails.map((m) => m.to[0]).sort(), ["daily@example.org", "each@example.org"]);
+  for (const m of w.mails) {
+    assert.equal(m.subject, "Urgent: A reader suggested a change to A Book");
+    assert.match(m.text, /^The reader marked this urgent\.\n/);
+  }
+  assert.deepEqual(w.queue(), []);
+});
+
+test("notify: when an email can't go now (Resend fails, or the hour's budget is used up), the item waits for the digest", async () => {
+  const w = await readerWorld();
+  w.items[7] = { urgent: true };
+  w.resendDown = true;
+  assert.deepEqual(await w.notify("a-book", 7), { ok: true, sent: 0, queued: 2 });
+  w.resendDown = false;
+  w.db.exec(`INSERT OR REPLACE INTO rate (key, window, count, expires_at) VALUES ('notify:all', ${Math.floor(Date.now() / 3_600_000)}, 120, ${Date.now() + 3_600_000})`);
+  w.items[8] = {};
+  assert.deepEqual(await w.notify("a-book", 8), { ok: true, sent: 0, queued: 2 });
+  assert.deepEqual(w.queue().map((r) => `${r.member_id}#${r.number}`), ["d1d1d1d1d1#7", "d1d1d1d1d1#8", "e1e1e1e1e1#7", "e1e1e1e1e1#8"]);
+  assert.equal(w.mails.length, 0);
+});
+
+test("digest: one email a day per member, grouped by book; closed and deleted items dropped; an upstream error counts as open", async () => {
+  const w = await readerWorld();
+  const q = (book, number, kind, summary, paragraph) =>
+    w.db.prepare("INSERT INTO digest_queue (member_id, book, number, kind, summary, paragraph, queued_at) VALUES ('d1d1d1d1d1', ?, ?, ?, ?, ?, ?)").run(book, number, kind, summary, paragraph, NOW);
+  q("a-book", 5, "edit", "Fix <b>", 3);
+  q("a-book", 9, "note", "closed now", null);
+  q("b-book", 10, "note", "deleted", null);
+  q("b-book", 11, "suggestion", "Clearer", 4);
+  w.items[5] = {};
+  w.items[9] = { state: "closed" };
+  w.items[11] = 502;
+  const first = await w.digest();
+  assert.equal(first.sent, 1);
+  assert.equal(w.mails.length, 1);
+  const m = w.mails[0];
+  assert.deepEqual([m.to[0], m.subject], ["daily@example.org", "2 new reader items on your books"]);
+  assert.match(m.text, /\nA Book\n- A proposed edit on ¶3: “Fix <b>”\nReview in the author site: https:\/\/author\.confused4now\.org\/#\/a-book\/drafts\n\nB Book\n- A suggestion on ¶4: “Clearer”\n/);
+  assert.match(m.html, /Fix &lt;b&gt;/);
+  assert.deepEqual(w.queue(), []);
+  // Later the same day: a new item waits for tomorrow.
+  q("a-book", 12, "note", "", null);
+  w.items[12] = {};
+  assert.equal((await w.digest()).sent, 0);
+  assert.equal(w.mails.length, 1);
+  assert.equal(w.queue().length, 1);
+  assert.match(w.day("d1d1d1d1d1"), /^\d{4}-\d{2}-\d{2}$/);
+  // The next day it goes.
+  w.db.exec("UPDATE members SET digest_day = '2000-01-01'");
+  assert.equal((await w.digest()).sent, 1);
+  assert.equal(w.mails[1].subject, "1 new reader item on A Book");
+});
+
+test("digest: a day with nothing still open sends nothing; emails-off, no-address and left-the-book rows are cleared; nothing before DIGEST_HOUR", async () => {
+  const w = await readerWorld();
+  w.db.exec(`INSERT INTO digest_queue (member_id, book, number, kind, queued_at) VALUES ('d1d1d1d1d1', 'a-book', 20, 'note', ${NOW}), ('f1f1f1f1f1', 'a-book', 21, 'note', ${NOW}),
+               ('a9a9a9a9a9', 'a-book', 21, 'note', ${NOW}), ('e1e1e1e1e1', 'b-book', 21, 'note', ${NOW});`);
+  w.items[20] = { state: "closed" };
+  assert.deepEqual(await w.digest(), { ok: true, sent: 0, due: 1 });
+  assert.deepEqual(w.mails, []);
+  assert.deepEqual(w.queue(), []);
+  // Before the hour: nothing at all, not even a check.
+  const late = await readerWorld({ DIGEST_HOUR: "7", DIGEST_TZ: "Europe/Amsterdam" });
+  late.db.exec(`INSERT INTO digest_queue (member_id, book, number, kind, queued_at) VALUES ('d1d1d1d1d1', 'a-book', 22, 'note', ${NOW})`);
+  const realNow = Date.now;
+  Date.now = () => Date.parse("2026-12-17T05:30:00Z"); // 06:30 in Amsterdam
+  try {
+    assert.deepEqual(await late.digest(), { ok: true, sent: 0, why: "too early" });
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(late.checks, 0);
+  assert.equal(late.queue().length, 1);
+});
+
+test("digest: a failed send keeps the rows and the day open, and the next call sends it", async () => {
+  const w = await readerWorld();
+  w.db.exec(`INSERT INTO digest_queue (member_id, book, number, kind, summary, queued_at) VALUES ('d1d1d1d1d1', 'a-book', 30, 'note', 'hi', ${NOW})`);
+  w.items[30] = {};
+  w.resendDown = true;
+  assert.equal((await w.digest()).sent, 0);
+  assert.equal(w.day("d1d1d1d1d1"), null);
+  assert.equal(w.queue().length, 1);
+  w.resendDown = false;
+  assert.equal((await w.digest()).sent, 1);
+  assert.equal(w.queue().length, 0);
+});
+
+test("me: how you hear about reader items; no emails empties your queue; the registry's mentions_off follows (digest or off)", async () => {
+  const w = await readerWorld();
+  const t = token();
+  w.db.exec(`INSERT INTO sessions (id_hash, member_id, created_at, expires_at, sid, last_active) VALUES ('${sha(t)}', 'd1d1d1d1d1', ${NOW}, ${NOW + 900000}, 'cdcdcdcdcdcdcdcd', ${NOW});
+             INSERT INTO digest_queue (member_id, book, number, kind, queued_at) VALUES ('d1d1d1d1d1', 'a-book', 40, 'note', ${NOW});`);
+  const { onRequestGet, onRequestPost } = await import("../functions/api/me.js");
+  const cookie = `__Host-tb_session=${t}`;
+  const later = [];
+  const post = (b) =>
+    w.run(async () => {
+      const res = await onRequestPost({ request: new Request("https://author.confused4now.org/api/me", { method: "POST", headers: { cookie, origin: "https://author.confused4now.org", "x-author-site": "1", "content-type": "application/json" }, body: JSON.stringify(b) }), env: w.env, waitUntil: (p) => later.push(p) });
+      await Promise.all(later.splice(0));
+      return res.json();
+    });
+  const me = async () => (await w.run(async () => (await onRequestGet({ request: new Request("https://author.confused4now.org/api/me", { headers: { cookie } }), env: w.env, waitUntil: (p) => later.push(p) })).json())).member;
+  assert.deepEqual([(await me()).notify, (await me()).digest], [true, true], "the default");
+  const regOff = async () => (await (await (await import("../functions/api/internal/members.js")).onRequestGet({ request: new Request("https://author.confused4now.org/api/internal/members?book=a-book"), env: w.env })).json()).mentionsOff;
+  assert.deepEqual(await w.run(regOff), ["daily-gh", "off-gh"], "digest and off: no instant GitHub mentions");
+  assert.deepEqual(await post({ notify: true, digest: false }), { ok: true, notify: true, digest: false });
+  assert.deepEqual(w.synced.sort(), ["a-book", "b-book"], "a sync for each of their books");
+  assert.deepEqual(await w.run(regOff), ["off-gh"]);
+  assert.equal(w.queue().length, 1, "switching to each one keeps what's queued");
+  assert.deepEqual(await post({ notify: false }), { ok: true, notify: false, digest: false });
+  assert.equal(w.queue().length, 0);
+  assert.deepEqual(await w.run(regOff), ["daily-gh", "off-gh"]);
+  assert.deepEqual(await post({ digest: true, notify: true }), { ok: true, notify: true, digest: true });
+  assert.deepEqual([(await me()).notify, (await me()).digest], [true, true]);
+});
+
+// --- the one-time explanation of the switch, in the first reader-item email after it ---
+
+const EXPLAINED_TOP = /^How these emails work now\n\nEmails about reader suggestions have changed\./;
+
+test("explanation: the first immediate email after the switch carries it, once Resend accepts it; then never again", async () => {
+  const w = await readerWorld({ explained: 0 });
+  w.items[50] = { urgent: true };
+  w.resendDown = true;
+  await w.notify("a-book", 50);
+  assert.equal(w.explained("e1e1e1e1e1"), 0, "not sent: still owed");
+  w.resendDown = false;
+  w.items[51] = { kind: "note", summary: "Hi", paragraph: { n: 2, url: "x" } };
+  assert.deepEqual(await w.notify("a-book", 51), { ok: true, sent: 1, queued: 1 });
+  const first = w.mails[0];
+  assert.equal(first.to[0], "each@example.org");
+  assert.match(first.text, EXPLAINED_TOP);
+  assert.match(first.text, /People tab \(https:\/\/author\.confused4now\.org\/#\/a-book\/people\) of the author site: once a day \(the new default\), each one as it comes, or no emails\.\n\n---\n\nA reader left a note on A Book\./);
+  assert.match(first.html, /<h2[^>]*>How these emails work now<\/h2>/);
+  assert.match(first.html, /<a href="https:\/\/author\.confused4now\.org\/#\/a-book\/people"[^>]*>People tab<\/a>/);
+  assert.ok(first.html.indexOf("How these emails work now") < first.html.indexOf("A reader left a note on A Book"), "above the item");
+  assert.match(first.text, /you're @mentioned/, "linked to GitHub: the GitHub sentence");
+  assert.equal(w.explained("e1e1e1e1e1"), 1);
+  assert.equal(w.explained("d1d1d1d1d1"), 0, "queued, not emailed: still owed");
+  // The member without a GitHub login, on an urgent item: no GitHub sentence.
+  w.db.exec("UPDATE members SET email = 'nomail@example.org' WHERE id = 'a9a9a9a9a9'");
+  w.items[53] = { urgent: true };
+  await w.notify("a-book", 53);
+  const noGh = w.mails.find((m) => m.to[0] === "nomail@example.org");
+  assert.match(noGh.text, EXPLAINED_TOP);
+  assert.doesNotMatch(noGh.text, /GitHub|@mentioned/);
+  assert.equal(noGh.subject, "Urgent: A reader left a note on A Book");
+  w.items[52] = {};
+  await w.notify("a-book", 52);
+  assert.doesNotMatch(w.mails.at(-1).text, /How these emails work now/);
+  // Emails off: nothing sent, the setting untouched, nothing marked.
+  assert.deepEqual({ ...w.db.prepare("SELECT notify, digest_explained AS e FROM members WHERE id = 'f1f1f1f1f1'").get() }, { notify: 0, e: 0 });
+  assert.ok(!w.mails.some((m) => m.to[0] === "off@example.org"));
+});
+
+test("explanation: a member's first digest carries it, People tab linked to the email's first book; a failed send leaves it owed", async () => {
+  const w = await readerWorld({ explained: 0 });
+  w.db.exec(`INSERT INTO digest_queue (member_id, book, number, kind, summary, queued_at) VALUES ('d1d1d1d1d1', 'b-book', 60, 'note', 'b', ${NOW}), ('d1d1d1d1d1', 'a-book', 61, 'note', 'a', ${NOW});`);
+  w.items[60] = {};
+  w.items[61] = {};
+  w.resendDown = true;
+  await w.digest();
+  assert.equal(w.explained("d1d1d1d1d1"), 0);
+  w.resendDown = false;
+  assert.equal((await w.digest()).sent, 1);
+  const m = w.mails[0];
+  assert.match(m.text, EXPLAINED_TOP);
+  assert.match(m.text, /\(https:\/\/author\.confused4now\.org\/#\/a-book\/people\)/, "the first book in the email (a-book sorts first)");
+  assert.ok(m.text.indexOf("How these emails work now") < m.text.indexOf("Readers sent"), "above the items");
+  assert.match(m.html, /you&#39;re @mentioned/);
+  assert.equal(w.explained("d1d1d1d1d1"), 1);
+  w.db.exec(`UPDATE members SET digest_day = '2000-01-01'; INSERT INTO digest_queue (member_id, book, number, kind, queued_at) VALUES ('d1d1d1d1d1', 'a-book', 62, 'note', ${NOW});`);
+  w.items[62] = {};
+  await w.digest();
+  assert.doesNotMatch(w.mails[1].text, /How these emails work now/);
+});
+
+test("explanation: members a book's set-up brings in are new, so they start explained", async () => {
+  const w = await readerWorld();
+  w.db.exec(`INSERT INTO members (id, display_name, github, created_at) VALUES ('c0c0c0c0c0', 'Old', 'old-gh', ${NOW});`);
+  const reg = { books: [{ slug: "c-book", title: "C", status: "live", authors: ["old-gh", "new-gh"], content: { repo: "o/c", live_branch: "main", drafts_branch: "drafts" }, site: { domain: "c.example.org" } }] };
+  const saved = w.fetch;
+  w.fetch = async (url, init) => (new URL(String(url)).hostname === "raw.githubusercontent.com" ? new Response(JSON.stringify(reg)) : saved(url, init));
+  const { adoptNewBooks } = await import("../functions/_lib/core.js");
+  await w.run(() => adoptNewBooks(w.env, { id: "c0c0c0c0c0", github: "old-gh" }));
+  assert.deepEqual(w.db.prepare("SELECT github, digest_explained AS e FROM members WHERE github IN ('old-gh', 'new-gh') ORDER BY github").all().map((r) => ({ ...r })), [{ github: "new-gh", e: 1 }, { github: "old-gh", e: 0 }]);
 });

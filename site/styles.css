@@ -212,6 +212,12 @@ code { font-family: var(--portal-font-mono); font-size: 0.85em; padding: 0.05rem
 .page-suggestions blockquote.said { margin: 0 0 0.25rem; }
 .confirm { display: flex; gap: 0.5rem; align-items: flex-start; margin: 0.75rem 0; }
 .confirm input { margin-top: 0.35rem; }
+/* People: how you hear about reader items (three choices, each with a hint). */
+.choices { border: 0; padding: 0; margin: 0.5rem 0 1rem; min-width: 0; }
+.choices legend { padding: 0; margin-bottom: 0.25rem; font-weight: 600; }
+.choice { display: flex; gap: 0.6rem; align-items: flex-start; margin: 0.6rem 0; cursor: pointer; }
+.choice input { margin-top: 0.35rem; flex: none; }
+.choice > span { display: flex; flex-direction: column; min-width: 0; }
 label.field { display: block; margin: 0 0 0.75rem; font-weight: 600; }
 label.field select, label.field input[type="text"], label.field input[type="password"] { display: block; width: 100%; max-width: 28rem; margin-top: 0.25rem; padding: 0.4rem 0.55rem;
   border: 1px solid var(--portal-border); border-radius: 6px; background: var(--portal-bg-soft); color: var(--portal-ink); font: inherit; font-weight: 400; }

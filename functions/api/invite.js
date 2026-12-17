@@ -83,7 +83,7 @@ export async function onRequestPost({ request, env, waitUntil }) {
   const joined = !member;
   if (!member) {
     member = { id: memberId(), display_name: name };
-    await env.DB.prepare("INSERT INTO members (id, display_name, email, created_at) VALUES (?, ?, ?, ?)").bind(member.id, name, link.email, now()).run();
+    await env.DB.prepare("INSERT INTO members (id, display_name, email, created_at, digest_explained) VALUES (?, ?, ?, ?, 1)").bind(member.id, name, link.email, now()).run();
   }
   await env.DB.prepare("INSERT OR IGNORE INTO book_members (book, member_id, added_by, added_at) VALUES (?, ?, ?, ?)").bind(link.book, member.id, link.created_by, now()).run();
   await audit(env, link.book, member, "joined", member.display_name);
