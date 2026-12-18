@@ -19,11 +19,26 @@ test("GitHub usernames and people", () => {
     { name: "A", orcid: "", github: "" },
     { name: "B", orcid: "0000-0002-1825-0097", github: "bee" },
   ]);
-  assert.deepEqual(problemsOf([{ name: "", orcid: "", github: "" }, { name: "C", orcid: "0000-0002-1825-0098", github: "x y" }]), [
+  assert.deepEqual(problemsOf([{ name: "", orcid: "", github: "" }, { name: "C", orcid: "0000-0002-1825-0098", github: "ok-one, bad--name" }]), [
     "Person 1 has no name.",
     "C: “0000-0002-1825-0098” isn't an ORCID iD (it looks like 0000-0002-1825-0097, and its last digit is a check digit).",
-    "C: “x y” isn't a GitHub username.",
+    "C: “bad--name” isn't a GitHub username.",
   ]);
+});
+
+test("credits: several GitHub usernames on one person (their own and a shared one) read and write as a list", () => {
+  const fm = [{ name: "Brandon Sommer", github: ["confused4now", "BrandonAndCaroline"] }, { name: "Caroline Laschkolnig", github: "BrandonAndCaroline" }];
+  const people = peopleOf(fm);
+  assert.deepEqual(people.map((p) => p.github), ["confused4now, BrandonAndCaroline", "BrandonAndCaroline"]);
+  assert.deepEqual(problemsOf(people), []);
+  assert.equal(
+    peopleBlock("authors", people),
+    'authors:\n  - name: "Brandon Sommer"\n    github: ["confused4now", "BrandonAndCaroline"]\n  - name: "Caroline Laschkolnig"\n    github: "BrandonAndCaroline"',
+  );
+  // Round trip through the page's frontmatter: no login is lost.
+  const page = withPeople("# T\n", { authors: people, editors: [] });
+  const yaml = /^---\n([\s\S]*?)\n---/.exec(page)[1];
+  assert.match(yaml, /github: \["confused4now", "BrandonAndCaroline"\]/);
 });
 
 test("frontmatter: authors and editors replaced, every other line kept", () => {

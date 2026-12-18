@@ -63,7 +63,7 @@ async function draw(book, stage, path, said = null) {
       clear(ul, ...lists[key].map((p, i) => {
         const name = h("input", { type: "text", value: p.name, "aria-label": `${label} ${i + 1}: name`, autocomplete: "off" });
         const orcid = h("input", { type: "text", value: p.orcid, placeholder: "ORCID iD (optional)", "aria-label": `${label} ${i + 1}: ORCID iD`, autocomplete: "off", spellcheck: "false" });
-        const github = h("input", { type: "text", value: p.github, placeholder: "GitHub username (optional)", "aria-label": `${label} ${i + 1}: GitHub username`, autocomplete: "off", spellcheck: "false" });
+        const github = h("input", { type: "text", value: p.github, placeholder: "GitHub username(s), optional", "aria-label": `${label} ${i + 1}: GitHub username`, autocomplete: "off", spellcheck: "false" });
         name.addEventListener("input", () => (p.name = name.value));
         orcid.addEventListener("input", () => (p.orcid = orcid.value));
         github.addEventListener("input", () => (p.github = github.value));
