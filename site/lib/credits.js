@@ -25,13 +25,21 @@ export function orcidOf(value) {
 /** A GitHub username, without the @; null if it can't be one. */
 export const loginOf = (value) => LOGIN.exec(String(value ?? "").trim())?.[1] ?? null;
 
+/**
+ * The GitHub usernames in the field's text, which can name several (a person's own
+ * account and one they share with a co-author), separated by commas or spaces.
+ */
+export const loginsIn = (text) => String(text ?? "").split(/[\s,]+/).filter(Boolean);
+
 /** People from parsed frontmatter's value: names, "A, B", or { name, orcid, github }. */
 export function peopleOf(raw) {
   const items = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(",") : raw == null ? [] : [raw];
   return items.flatMap((it) => {
     if (it && typeof it === "object") {
       const name = String(it.name ?? "").trim();
-      return name ? [{ name, orcid: orcidOf(it.orcid) ?? "", github: loginOf(it.github) ?? "" }] : [];
+      // github: one login, or a list of them (shown as "a, b" in the field).
+      const logins = (Array.isArray(it.github) ? it.github : [it.github]).map(loginOf).filter(Boolean);
+      return name ? [{ name, orcid: orcidOf(it.orcid) ?? "", github: logins.join(", ") }] : [];
     }
     const name = String(it ?? "").trim();
     return name ? [{ name, orcid: "", github: "" }] : [];
@@ -45,7 +53,8 @@ export function problemsOf(people) {
     const n = `${i + 1}`;
     if (!p.name.trim()) out.push(`Person ${n} has no name.`);
     if (p.orcid.trim() && !orcidOf(p.orcid)) out.push(`${p.name || `Person ${n}`}: “${p.orcid}” isn't an ORCID iD (it looks like 0000-0002-1825-0097, and its last digit is a check digit).`);
-    if (p.github.trim() && !loginOf(p.github)) out.push(`${p.name || `Person ${n}`}: “${p.github}” isn't a GitHub username.`);
+    for (const g of loginsIn(p.github))
+      if (!loginOf(g)) out.push(`${p.name || `Person ${n}`}: “${g}” isn't a GitHub username.`);
   });
   return out;
 }
@@ -59,14 +68,16 @@ export function peopleBlock(key, people) {
   const lines = [`${key}:`];
   for (const p of people) {
     const orcid = orcidOf(p.orcid);
-    const github = loginOf(p.github);
-    if (!orcid && !github) {
+    const logins = [...new Set(loginsIn(p.github).map(loginOf).filter(Boolean))];
+    if (!orcid && !logins.length) {
       lines.push(`  - ${q(p.name.trim())}`);
       continue;
     }
     lines.push(`  - name: ${q(p.name.trim())}`);
     if (orcid) lines.push(`    orcid: ${q(orcid)}`);
-    if (github) lines.push(`    github: ${q(github)}`);
+    // One login as a plain value; several as a list, so none is lost.
+    if (logins.length === 1) lines.push(`    github: ${q(logins[0])}`);
+    else if (logins.length) lines.push(`    github: [${logins.map(q).join(", ")}]`);
   }
   return lines.join("\n");
 }
