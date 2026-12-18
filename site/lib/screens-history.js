@@ -19,40 +19,44 @@ import { renderChapter } from "./preview.js";
 import { renderDiff, renderPatch } from "./diff.js";
 import { contentsLineFor, forgetCount, rawText, titlesFrom } from "./drafts.js";
 
-// --- Published versions (History v2, 18 Dec 2026) --------------------------------------------
-// What readers see is the book's own /history page, so it is shown here as it is, in a frame:
-// the same timeline, rows, opened changes and summaries, Read this version and Compare with
-// (?embed=1 leaves out the book's header and sidebars; the page says its height). A page's
-// history opens on that page's chip; the book's on the whole book. Everything below it on this
-// screen (every saved change, Restore, what readers proposed, Declined) is the authors' own.
+// --- Published versions (History v3, 18 Dec 2026) --------------------------------------------
+// What readers see, shown here as it is, in a frame (?embed=1 leaves out the book's header
+// and sidebars; the page says its height): for the whole book, its /history grid of pages by
+// months; for one page, that page itself as it is now in history mode, with ‹ › through its
+// versions, the changes in the text, Next change and Compare with. Everything below it on
+// this screen (what readers proposed, what waits, Declined, every saved change, Restore) is
+// the authors' own.
 
-/** Whether the book has a /history page to show (its history.json, version 2), on a platform address only. */
-async function hasBookHistory(book) {
+/** The book's history.json (version 2), from its site, on a platform address only; null otherwise. */
+async function bookHistory(book) {
   // Only the platform's own book sites (this site's connect-src and frame-src allow no others).
-  if (!/(^|\.)confused4now\.org$|\.pages\.dev$/.test(book.domain ?? "")) return false;
+  if (!/(^|\.)confused4now\.org$|\.pages\.dev$/.test(book.domain ?? "")) return null;
   try {
     const res = await fetch(`https://${book.domain}/.well-known/history.json`);
     const data = res.ok ? await res.json() : null;
-    return data?.version === 2 && Array.isArray(data.pages);
+    return data?.version === 2 && Array.isArray(data.pages) ? data : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
-/** A page's key on /history, as the builder makes it ("chapters/chapter-01.md" -> "chapters-chapter-01"). */
-export const pageKey = (source) =>
-  String(source).replace(/\.md$/i, "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "x";
+/** Where a page's versions live on the book, as the builder writes them: "/" -> "/index". */
+export const versionBase = (path) =>
+  path === "/" ? "/index" : String(path).endsWith("/") ? `${path}index` : String(path);
 
-/** "Published versions": the book's /history, framed, on this page or the whole book. */
+/** "Published versions": the book's grid, or one page's own history, framed. */
 async function publishedSection(book, slug, path) {
-  if (!(await hasBookHistory(book))) return null;
+  const hist = await bookHistory(book);
+  if (!hist) return null;
   const origin = `https://${book.domain}`;
-  const src = `${origin}/history?embed=1${path ? `&page=${pageKey(path)}` : ""}`;
+  const page = path ? hist.pages.find((p) => p.source === path && p.versions?.length) : null;
+  if (path && !page) return null;
+  const at = page ? `${origin}${versionBase(page.path)}/v/latest` : `${origin}/history`;
+  const src = `${at}?embed=1`;
   const frame = h("iframe", {
     class: "book-history-frame",
     src,
-    title: "Published versions, as readers see them",
+    title: page ? `The history of “${page.title}”, as readers see it` : "The book's history, as readers see it",
     loading: "lazy",
     sandbox: "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-forms",
   });
@@ -60,14 +64,17 @@ async function publishedSection(book, slug, path) {
   const onMessage = (e) => {
     if (e.origin !== origin || e.source !== frame.contentWindow) return;
     const height = Number(e.data?.tbHistoryHeight);
-    if (Number.isFinite(height) && height > 0) frame.style.height = `${Math.min(Math.ceil(height), 20000)}px`;
+    if (Number.isFinite(height) && height > 0) frame.style.height = `${Math.min(Math.ceil(height), 400000)}px`;
     if (!frame.isConnected) window.removeEventListener("message", onMessage);
   };
   window.addEventListener("message", onMessage);
   return h("section", { "aria-labelledby": "published-h" },
     h("h2", { id: "published-h", text: "Published versions" }),
-    h("p", { class: "muted small" }, "What readers have seen, one row per publish, as they see it on the book's History page. ",
-      h("a", { href: src.replace("embed=1&", "").replace("?embed=1", ""), target: "_blank", rel: "noopener", text: "Open it on the book" }), "."),
+    h("p", { class: "muted small" },
+      page
+        ? "This page as readers can read it through time: ‹ and › step through its versions, with what changed marked in the text. "
+        : "The book's pages by month, as readers see it: a square is a month that page changed; tap one to read the page as it was. ",
+      h("a", { href: at, target: "_blank", rel: "noopener", text: "Open it on the book" }), "."),
     frame);
 }
 

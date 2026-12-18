@@ -1217,35 +1217,37 @@ test("history: the book's changes in this site, paged, in the states readers see
   assert.deepEqual(lastCall("author-history").query, { book: "a-book", page: "2" });
 });
 
-test("history: the published versions readers see are the book's own History page, framed, on the page or the whole book", async () => {
-  // The fixture book on a platform address (this site's CSP allows those), its history.json and /history served from there.
-  const HIST = { version: 2, releases: [], declined: [], pages: [] };
+test("history: the published versions are what readers see, framed: a page's own history, or the book's grid", async () => {
+  // The fixture book on a platform address (this site's CSP allows those), its history.json and pages served from there.
+  const HIST = { version: 2, releases: [], declined: [], pages: [
+    { path: "/chapters/chapter-01", source: CH1_PATH, title: "Chapter 1", waiting: [], versions: [{ id: "2026-12-18", sha: "a".repeat(40), date: "2026-12-18", added: 1, removed: 0, changes: [] }] },
+  ] };
   stub.s.books = [{ ...BOOK, domain: "a-book.pages.dev" }];
   const framed = [];
   await page.route("https://a-book.pages.dev/.well-known/history.json", (route) => route.fulfill({ json: HIST, headers: { "access-control-allow-origin": "*" } }));
-  await page.route("https://a-book.pages.dev/history?**", (route) => {
-    framed.push(route.request().url());
-    route.fulfill({ contentType: "text/html", body: "<!doctype html><p>The book's History</p><script>parent.postMessage({ tbHistoryHeight: 900 }, '*')</script>" });
-  });
+  const html = "<!doctype html><p>The book's page</p><script>parent.postMessage({ tbHistoryHeight: 900 }, '*')</script>";
+  await page.route("https://a-book.pages.dev/chapters/chapter-01/v/latest?**", (route) => { framed.push(route.request().url()); route.fulfill({ contentType: "text/html", body: html }); });
+  await page.route("https://a-book.pages.dev/history?**", (route) => { framed.push(route.request().url()); route.fulfill({ contentType: "text/html", body: html }); });
   try {
     await signIn();
     await page.goto(`${origin}/#/a-book/history/${encodeURIComponent(CH1_PATH)}`);
     await page.getByRole("heading", { name: "Published versions" }).waitFor();
     const frame = page.locator("iframe.book-history-frame");
-    assert.equal(await frame.getAttribute("src"), "https://a-book.pages.dev/history?embed=1&page=chapters-chapter-01");
-    assert.equal(await frame.getAttribute("title"), "Published versions, as readers see them");
+    assert.equal(await frame.getAttribute("src"), "https://a-book.pages.dev/chapters/chapter-01/v/latest?embed=1");
+    assert.equal(await frame.getAttribute("title"), "The history of “Chapter 1”, as readers see it");
     // The page says its height; the frame takes it.
     await page.waitForFunction(() => document.querySelector("iframe.book-history-frame")?.style.height === "900px");
-    assert.equal(await page.frameLocator("iframe.book-history-frame").locator("p").textContent(), "The book's History");
-    assert.equal(await page.getByRole("link", { name: "Open it on the book" }).getAttribute("href"), "https://a-book.pages.dev/history?page=chapters-chapter-01");
-    // The whole book's history: no page.
+    assert.equal(await page.frameLocator("iframe.book-history-frame").locator("p").textContent(), "The book's page");
+    assert.equal(await page.getByRole("link", { name: "Open it on the book" }).getAttribute("href"), "https://a-book.pages.dev/chapters/chapter-01/v/latest");
+    // The whole book's: the grid.
     await page.goto(`${origin}/#/a-book/history`);
     await page.getByRole("heading", { name: "Published versions" }).waitFor();
     assert.equal(await page.locator("iframe.book-history-frame").getAttribute("src"), "https://a-book.pages.dev/history?embed=1");
-    // Every saved change is still listed below, as before.
+    // The authors' own items are still below it.
     await page.getByRole("heading", { name: "Every saved change" }).waitFor();
   } finally {
     await page.unroute("https://a-book.pages.dev/.well-known/history.json");
+    await page.unroute("https://a-book.pages.dev/chapters/chapter-01/v/latest?**");
     await page.unroute("https://a-book.pages.dev/history?**");
   }
 });
