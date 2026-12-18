@@ -28,6 +28,27 @@ export function localClock(t, tz) {
   return { day: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) };
 }
 
+/**
+ * The epoch ms of DIGEST_HOUR:00 local time on t's local day: only items queued before
+ * it go in that day's digest; later ones wait for the next. The zone's offset is read
+ * from Intl at t, then again at the first answer, so a day with a clock change (always
+ * at 02:00 or 03:00 local, before any sending hour of 4 or later) comes out right.
+ */
+export function sendCutoff(t, { tz, hour }) {
+  const offset = (at) => {
+    const p = Object.fromEntries(
+      new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })
+        .formatToParts(new Date(at))
+        .map((x) => [x.type, Number(x.value)]),
+    );
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(at / 1000) * 1000;
+  };
+  const [y, m, d] = localClock(t, tz).day.split("-").map(Number);
+  const wall = Date.UTC(y, m - 1, d, hour);
+  const first = wall - offset(t);
+  return wall - offset(first);
+}
+
 /** One item, one line: what it is, where, and the reader's words (as text, escaped later). */
 export function itemLine({ kind, summary, paragraph }) {
   const where = Number.isInteger(paragraph) ? ` on ¶${paragraph}` : "";

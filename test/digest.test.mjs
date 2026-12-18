@@ -2,7 +2,7 @@
 // across a DST change, item lines, and the email (escaped, one button per book).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { digestMail, digestSettings, itemLine, localClock, withExplainer } from "../functions/_lib/digest.js";
+import { digestMail, digestSettings, itemLine, localClock, sendCutoff, withExplainer } from "../functions/_lib/digest.js";
 
 test("settings: Europe/Amsterdam at 7 by default; a bad zone or hour falls back", () => {
   assert.deepEqual(digestSettings({}), { tz: "Europe/Amsterdam", hour: 7 });
@@ -89,4 +89,21 @@ test("withExplainer: without a GitHub login, the GitHub sentence is left out of 
   assert.doesNotMatch(e.text, /GitHub|@mentioned/);
   assert.doesNotMatch(e.html, /GitHub|@mentioned/);
   assert.match(e.text, /whatever your setting\.\n\nYou can change this at any time/);
+});
+
+test("sendCutoff: DIGEST_HOUR:00 local on t's day, through both clock changes", () => {
+  const c = (iso, hour = 7) => new Date(sendCutoff(Date.parse(iso), { tz: "Europe/Amsterdam", hour })).toISOString();
+  assert.equal(c("2026-12-18T12:00:00Z"), "2026-12-18T06:00:00.000Z", "winter: 07:00 CET");
+  assert.equal(c("2026-07-01T12:00:00Z"), "2026-07-01T05:00:00.000Z", "summer: 07:00 CEST");
+  // 29 Mar 2026: clocks go forward at 02:00. Asked before and after the change.
+  assert.equal(c("2026-03-29T00:30:00Z"), "2026-03-29T05:00:00.000Z");
+  assert.equal(c("2026-03-29T12:00:00Z"), "2026-03-29T05:00:00.000Z");
+  assert.equal(c("2026-03-28T12:00:00Z"), "2026-03-28T06:00:00.000Z", "the day before: still CET");
+  // 25 Oct 2026: clocks go back at 03:00. Asked before and after the change.
+  assert.equal(c("2026-10-25T00:30:00Z"), "2026-10-25T06:00:00.000Z");
+  assert.equal(c("2026-10-25T12:00:00Z"), "2026-10-25T06:00:00.000Z");
+  assert.equal(c("2026-10-24T12:00:00Z"), "2026-10-24T05:00:00.000Z", "the day before: still CEST");
+  // Late in the evening, and another zone and hour.
+  assert.equal(c("2026-12-18T22:30:00Z"), "2026-12-18T06:00:00.000Z", "23:30 local is still the 18th");
+  assert.equal(new Date(sendCutoff(Date.parse("2026-03-08T15:00:00Z"), { tz: "America/New_York", hour: 9 })).toISOString(), "2026-03-08T13:00:00.000Z", "US spring forward: 09:00 EDT");
 });
