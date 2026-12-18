@@ -295,7 +295,7 @@ export async function sendMail(env, { to, subject, text, html }) {
   return out.id;
 }
 
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 /**
  * A short, plain email in the platform's name: a few lines, one button, the link
  * written out too, and a text part. Names and summaries go in escaped.
@@ -361,7 +361,7 @@ export async function adoptNewBooks(env, member) {
       let m = await env.DB.prepare("SELECT id FROM members WHERE github = ?").bind(login).first();
       if (!m) {
         m = { id: memberId() };
-        await env.DB.prepare("INSERT INTO members (id, display_name, github, created_at) VALUES (?, ?, ?, ?)").bind(m.id, login, login, now()).run();
+        await env.DB.prepare("INSERT INTO members (id, display_name, github, created_at, digest_explained) VALUES (?, ?, ?, ?, 1)").bind(m.id, login, login, now()).run();
       }
       await env.DB.prepare("INSERT OR IGNORE INTO book_members (book, member_id, added_at) VALUES (?, ?, ?)").bind(b.slug, m.id, now()).run();
     }

@@ -1172,14 +1172,26 @@ test("people: remove asks first and takes effect at once; a member without an em
   assert.equal(await page.locator("ul.people > li", { hasText: "Author One" }).getByRole("button", { name: "Remove" }).count(), 0, "not yourself");
 });
 
-test("people: your own reader-suggestion emails, off and on again", async () => {
+test("people: how you hear about reader items: once a day by default, each one, or none", async () => {
   await signIn();
   await page.goto(`${origin}/#/a-book/people`);
-  await page.getByRole("button", { name: "Stop emailing me" }).click();
-  await page.getByRole("button", { name: "Email me again" }).waitFor();
+  const group = page.getByRole("group", { name: "How you hear about reader items" });
+  const daily = group.getByRole("radio", { name: /^Once a day, as a summary/ });
+  const each = group.getByRole("radio", { name: /^Each one as it comes/ });
+  const none = group.getByRole("radio", { name: /^No emails/ });
+  assert.ok(await daily.isChecked(), "the default");
+  assert.match(await each.getAttribute("aria-describedby"), /^emails-each-hint$/);
+  await page.getByText("A reader can mark an item urgent: you get those at once, unless you chose No emails.").waitFor();
+  await each.check();
+  await page.waitForFunction(() => document.querySelector('input[value="each"]')?.checked && !document.querySelector('input[value="each"]').disabled);
+  assert.deepEqual([stub.s.me.notify, stub.s.me.digest], [true, false]);
+  await none.check();
+  await page.waitForFunction(() => document.querySelector('input[value="none"]')?.checked && !document.querySelector('input[value="none"]').disabled);
   assert.equal(stub.s.me.notify, false);
-  await page.getByRole("button", { name: "Email me again" }).click();
-  await page.getByRole("button", { name: "Stop emailing me" }).waitFor();
+  await daily.check();
+  await page.waitForFunction(() => document.querySelector('input[value="daily"]')?.checked && !document.querySelector('input[value="daily"]').disabled);
+  assert.deepEqual([stub.s.me.notify, stub.s.me.digest], [true, true]);
+  assert.deepEqual(stub.s.own.filter((c) => c.path === "/api/me" && c.method === "POST").map((c) => c.body), [{ notify: true, digest: false }, { notify: false }, { notify: true, digest: true }]);
 });
 
 // --- history -----------------------------------------------------------------------------------

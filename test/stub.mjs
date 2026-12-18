@@ -87,7 +87,7 @@ export function createStub({ siteOrigin }) {
     // The author site's own backend (functions/, batch 2b), in memory: the session,
     // the member, the book's people, the links that were "emailed".
     session: false,
-    me: { id: "a1a1a1a1a1", name: "Author One", email: "author-one@example.org", github: null, notify: true, maintainer: false },
+    me: { id: "a1a1a1a1a1", name: "Author One", email: "author-one@example.org", github: null, notify: true, digest: true, maintainer: false },
     // /api/me's is_maintainer (the function's MAINTAINER_MEMBER_IDS): test-book controls.
     isMaintainer: false,
     // The test book the maintainer endpoint makes, in the list after `testBookAfter` reads.
@@ -142,7 +142,10 @@ export function createStub({ siteOrigin }) {
     if (path === "/api/me" && req.method() === "GET") return j(200, s.session ? { member: s.me, books: ["a-book"], is_maintainer: s.isMaintainer, githubSignin: true } : { member: null, githubSignin: true });
     if (path === "/api/me") {
       if (!s.session) return j(401, { error: "signed out" });
-      if (typeof body.notify === "boolean") { s.me = { ...s.me, notify: body.notify }; return j(200, { ok: true }); }
+      if (typeof body.notify === "boolean" || typeof body.digest === "boolean") {
+        s.me = { ...s.me, ...(typeof body.notify === "boolean" ? { notify: body.notify } : {}), ...(typeof body.digest === "boolean" ? { digest: body.digest } : {}) };
+        return j(200, { ok: true, notify: s.me.notify, digest: s.me.digest });
+      }
       return j(200, { ok: true, sent: true });
     }
     if (path === "/api/auth/request") return j(200, { ok: true, userMessage: "If that address has access, we've sent a link. It works once, for 15 minutes." });

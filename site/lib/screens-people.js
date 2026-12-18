@@ -99,18 +99,34 @@ async function draw(book, stage, said = null) {
     invite(true, sendBtn);
   });
 
-  // Your own reader-suggestion emails.
+  // How you hear about reader items: once a day (the default), each one, or none.
   const me = identity();
-  const notifyOn = me?.notify !== false;
-  const toggle = h("button", { type: "button", class: "btn", text: notifyOn ? "Stop emailing me" : "Email me again" });
-  toggle.addEventListener("click", async () => {
-    toggle.disabled = true;
+  const choice = me?.notify === false ? "none" : me?.digest === false ? "each" : "daily";
+  const CHOICES = [
+    ["daily", "Once a day, as a summary", "One email in the morning with everything readers sent since the last one. Nothing on a quiet day."],
+    ["each", "Each one as it comes", "One email for each new proposal, note or suggestion on your books."],
+    ["none", "No emails", "You see reader items here, in Drafts, whenever you look."],
+  ];
+  const emails = h("fieldset", { class: "choices" },
+    h("legend", { text: "How you hear about reader items" }),
+    CHOICES.map(([value, label, hint]) =>
+      h("label", { class: "choice" },
+        h("input", { type: "radio", name: "emails", value, checked: value === choice, "aria-describedby": `emails-${value}-hint` }),
+        h("span", {}, h("span", { text: label }), h("span", { class: "muted small hint", id: `emails-${value}-hint`, text: hint })))),
+    h("p", { class: "muted small", text: "A reader can mark an item urgent: you get those at once, unless you chose No emails." }));
+  emails.addEventListener("change", async (e) => {
+    const value = e.target.value;
+    const radios = [...emails.querySelectorAll("input")];
+    radios.forEach((r) => (r.disabled = true));
+    emails.querySelector(".note.warn")?.remove();
     try {
-      await own("/api/me", { method: "POST", body: { notify: !notifyOn } });
+      await own("/api/me", { method: "POST", body: value === "none" ? { notify: false } : { notify: true, digest: value === "daily" } });
       await loadMe();
     } catch (err) {
-      toggle.disabled = false;
-      toggle.after(errorNote(err));
+      radios.forEach((r) => (r.checked = r.value === choice)); // unchanged: show what still holds
+      emails.append(errorNote(err));
+    } finally {
+      radios.forEach((r) => (r.disabled = false));
     }
   });
 
@@ -123,8 +139,7 @@ async function draw(book, stage, said = null) {
     h("h2", { text: "Invite someone" }),
     form,
     h("h2", { text: "Emails about reader suggestions" }),
-    h("p", { class: "muted small", text: notifyOn ? "You get one email for each new proposal, note or suggestion on your books." : "You don't get emails about new reader suggestions." }),
-    h("div", { class: "actions" }, toggle),
+    emails,
     p.log.length ? [h("h2", { text: "What changed" }), h("ul", { class: "list log" }, p.log.map((l) => h("li", {}, `${l.text} · `, h("span", { class: "muted", text: day(l.at) }))))] : null,
     p.sync ? h("p", { class: "muted small", text: p.sync.inSync ? "The registry lists the same people (platform maintainer only)." : `The registry hasn't caught up yet: ${p.sync.registry ?? "?"} listed there, ${p.sync.here} here (platform maintainer only). It syncs by itself.` }) : null);
 }

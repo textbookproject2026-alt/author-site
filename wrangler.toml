@@ -18,6 +18,10 @@ MAIL_REPLY_TO = "hello@confused4now.org"
 GITHUB_SIGNIN = "on"
 # The platform maintainer's GitHub login: sees the registry sync's status.
 PLATFORM_OWNER = "textbookproject2026-alt"
+# The daily digest of reader items (functions/api/internal/digest.js): sent from this
+# hour, local time in this zone, once a day.
+DIGEST_TZ = "Europe/Amsterdam"
+DIGEST_HOUR = "7"
 
 [[d1_databases]]
 binding = "DB"
@@ -35,6 +39,8 @@ MAIL_FROM = "Confused for Now <hello@confused4now.org>"
 MAIL_REPLY_TO = "hello@confused4now.org"
 GITHUB_SIGNIN = "off"
 PLATFORM_OWNER = "textbookproject2026-alt"
+DIGEST_TZ = "Europe/Amsterdam"
+DIGEST_HOUR = "7"
 
 [[env.preview.d1_databases]]
 binding = "DB"
