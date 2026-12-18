@@ -5,10 +5,11 @@
 # Nothing is fetched except from the author endpoints, GitHub's public API and files,
 # the books' Pages previews (the drafts marker), DeepSeek's API (the
 # author's own key, from this browser, for the optional DeepSeek checks), and
-# Plausible (pageviews, production hostname only: analytics.js). The identity token
+# Plausible (pageviews, production hostname only: analytics.js). The books' own /history
+# pages are framed in History (frame-src). The identity token
 # only ever goes to the function.
 /*
-  Content-Security-Policy: default-src 'none'; script-src 'self' https://plausible.io 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' blob: https://avatars.githubusercontent.com https://raw.githubusercontent.com https://camo.githubusercontent.com https://*.githubusercontent.com; connect-src 'self' https://plausible.io https://api.confused4now.org https://api.github.com https://raw.githubusercontent.com https://*.pages.dev https://*.confused4now.org https://api.deepseek.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; manifest-src 'self'
+  Content-Security-Policy: default-src 'none'; script-src 'self' https://plausible.io 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' blob: https://avatars.githubusercontent.com https://raw.githubusercontent.com https://camo.githubusercontent.com https://*.githubusercontent.com; connect-src 'self' https://plausible.io https://api.confused4now.org https://api.github.com https://raw.githubusercontent.com https://*.pages.dev https://*.confused4now.org https://api.deepseek.com; frame-src https://*.confused4now.org https://*.pages.dev; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; manifest-src 'self'
   X-Content-Type-Options: nosniff
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   Referrer-Policy: strict-origin-when-cross-origin

@@ -19,83 +19,56 @@ import { renderChapter } from "./preview.js";
 import { renderDiff, renderPatch } from "./diff.js";
 import { contentsLineFor, forgetCount, rawText, titlesFrom } from "./drafts.js";
 
-// --- Published versions (history redesign, 18 Dec 2026) --------------------------------------
-// The same versions, rows and views readers have in Page history and on the book's /history:
-// one row per publish (date, people, what they said, +n / −n words), read from the book's
-// own history.json. Read, Changes and Compare open the reader's views on the book's site,
-// so there is one diff to keep, not three. Everything below it on this screen (what is being
-// edited, Restore, what readers proposed, Declined) is the authors' own and stays as it was.
-const ROLES = { author: "Author", editor: "Editor", contributor: "Contributor" };
-const SHOWN = 50;
-const shortDay = (d) => new Date(`${String(d).slice(0, 10)}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+// --- Published versions (History v2, 18 Dec 2026) --------------------------------------------
+// What readers see is the book's own /history page, so it is shown here as it is, in a frame:
+// the same timeline, rows, opened changes and summaries, Read this version and Compare with
+// (?embed=1 leaves out the book's header and sidebars; the page says its height). A page's
+// history opens on that page's chip; the book's on the whole book. Everything below it on this
+// screen (every saved change, Restore, what readers proposed, Declined) is the authors' own.
 
-/** The book's history.json (version 2), from its site; null when it can't be had or is older. */
-async function bookHistory(book) {
-  // Only the platform's own book sites (this site's connect-src allows no others).
-  if (!/(^|\.)confused4now\.org$|\.pages\.dev$/.test(book.domain ?? "")) return null;
+/** Whether the book has a /history page to show (its history.json, version 2), on a platform address only. */
+async function hasBookHistory(book) {
+  // Only the platform's own book sites (this site's connect-src and frame-src allow no others).
+  if (!/(^|\.)confused4now\.org$|\.pages\.dev$/.test(book.domain ?? "")) return false;
   try {
     const res = await fetch(`https://${book.domain}/.well-known/history.json`);
     const data = res.ok ? await res.json() : null;
-    return data?.version === 2 && Array.isArray(data.pages) ? data : null;
+    return data?.version === 2 && Array.isArray(data.pages);
   } catch {
-    return null;
+    return false;
   }
 }
 
-const people = (changes) => {
-  const seen = new Map();
-  for (const c of changes) if (c.who && !seen.has(c.who.toLowerCase())) seen.set(c.who.toLowerCase(), c);
-  return [...seen.values()];
-};
+/** A page's key on /history, as the builder makes it ("chapters/chapter-01.md" -> "chapters-chapter-01"). */
+export const pageKey = (source) =>
+  String(source).replace(/\.md$/i, "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "x";
 
-/** One version: the reader's row, plus Restore (the authors' own) on a page's history. */
-function versionRow(book, page, v, { withPage, slug }) {
-  const site = `https://${book.domain}${page.path}`;
-  const ppl = people(v.changes);
-  const first = v.changes[0]?.summary ?? (v.base ? "Text changed" : "First published");
-  const discussion = (c) => (c.pr ? `https://github.com/${book.repo}/pull/${c.pr}` : c.issue ? `https://github.com/${book.repo}/issues/${c.issue}` : null);
-  const more = v.changes.length > 1 || (v.changes[0] && discussion(v.changes[0]))
-    ? h("details", { class: "tb-vrow-more" },
-      h("summary", { text: v.changes.length > 1 ? `+${v.changes.length - 1} more` : "details" }),
-      h("ol", {}, v.changes.map((c) => h("li", { class: "tb-vchange" },
-        h("span", { class: "tb-vrow-sum", text: c.summary }),
-        c.who ? h("span", { class: "tb-vrow-people" }, ` ${c.who} `, c.role ? h("span", { class: "badge", text: ROLES[c.role] }) : null) : null,
-        ` ${shortDay(c.date)}`,
-        discussion(c) ? h("a", { class: "tb-discussion", href: discussion(c), target: "_blank", rel: "noopener", text: " discussion" }) : null))))
-    : null;
-  return h("li", { class: "tb-vrow", ...(v.minor ? { "data-minor": "" } : {}) },
-    h("span", { class: "tb-vrow-date", text: shortDay(v.date) }),
-    withPage ? h("a", { class: "tb-vrow-page", href: `#/${slug}/history/${enc(page.source)}`, text: page.title }) : null,
-    ppl.length ? h("span", { class: "tb-vrow-people" }, ppl.flatMap((p, i) => [i ? ", " : "", p.who, " ", p.role ? h("span", { class: "badge", text: ROLES[p.role] }) : null])) : null,
-    h("span", { class: "tb-vrow-sum", text: first }),
-    more,
-    h("span", { class: "tb-words" }, h("span", { class: "tb-words-add", text: `+${v.added}` }), " / ", h("span", { class: "tb-words-del", text: `−${v.removed}` }), " words"),
-    v.minor ? h("span", { class: "badge", text: "minor" }) : null,
-    h("span", { class: "tb-vrow-act" },
-      h("a", { class: "btn", href: `${site}?version=${encodeURIComponent(v.id)}`, target: "_blank", rel: "noopener", text: "Read" }),
-      h("a", { class: "btn", href: `${site}?changes=${encodeURIComponent(v.id)}`, target: "_blank", rel: "noopener", text: "Changes" }),
-      withPage ? null : h("a", { class: "btn link", href: `#/${slug}/revision/${v.sha}/${enc(v.path ?? page.source)}`, text: "Restore…" })));
-}
-
-/** "Published versions": what readers have seen, newest first, minor ones behind a checkbox. */
+/** "Published versions": the book's /history, framed, on this page or the whole book. */
 async function publishedSection(book, slug, path) {
-  const hist = await bookHistory(book);
-  if (!hist) return null;
-  const pages = path ? hist.pages.filter((p) => p.source === path) : hist.pages;
-  const rows = pages.flatMap((p) => p.versions.map((v) => ({ p, v })))
-    .sort((a, b) => b.v.date.localeCompare(a.v.date) || b.v.id.localeCompare(a.v.id));
-  if (!rows.length) return null;
-  const list = h("ol", { class: "list tb-versions" }, rows.slice(0, SHOWN).map(({ p, v }) => versionRow(book, p, v, { withPage: !path, slug })));
-  const minor = h("input", { type: "checkbox", id: "show-minor" });
-  minor.addEventListener("change", () => list.classList.toggle("show-minor", minor.checked));
-  const page = path ? pages[0] : null;
+  if (!(await hasBookHistory(book))) return null;
+  const origin = `https://${book.domain}`;
+  const src = `${origin}/history?embed=1${path ? `&page=${pageKey(path)}` : ""}`;
+  const frame = h("iframe", {
+    class: "book-history-frame",
+    src,
+    title: "Published versions, as readers see them",
+    loading: "lazy",
+    sandbox: "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-forms",
+  });
+  // The page says how tall it is; only the book's own origin is listened to.
+  const onMessage = (e) => {
+    if (e.origin !== origin || e.source !== frame.contentWindow) return;
+    const height = Number(e.data?.tbHistoryHeight);
+    if (Number.isFinite(height) && height > 0) frame.style.height = `${Math.min(Math.ceil(height), 20000)}px`;
+    if (!frame.isConnected) window.removeEventListener("message", onMessage);
+  };
+  window.addEventListener("message", onMessage);
   return h("section", { "aria-labelledby": "published-h" },
     h("h2", { id: "published-h", text: "Published versions" }),
-    h("p", { class: "muted small" }, "What readers have seen, one row per publish, as they see it in Page history. ",
-      page ? h("a", { href: `https://${book.domain}${page.path}?changes=${encodeURIComponent(page.versions[0]?.id ?? "")}`, target: "_blank", rel: "noopener", text: "Compare versions on the book" }) : h("a", { href: `https://${book.domain}/history`, target: "_blank", rel: "noopener", text: "The book's history page" }), "."),
-    h("label", { class: "inline", for: "show-minor" }, minor, " Show minor changes"),
-    list,
-    rows.length > SHOWN ? h("p", { class: "muted small" }, `And ${rows.length - SHOWN} older. `, h("a", { href: `https://${book.domain}/history`, target: "_blank", rel: "noopener", text: "All of them on the book's history page" })) : null);
+    h("p", { class: "muted small" }, "What readers have seen, one row per publish, as they see it on the book's History page. ",
+      h("a", { href: src.replace("embed=1&", "").replace("?embed=1", ""), target: "_blank", rel: "noopener", text: "Open it on the book" }), "."),
+    frame);
 }
 
 /** Page titles for this screen: the front page's Contents, as readers and the drafts have it. */
@@ -253,7 +226,7 @@ export async function historyScreen(slug, path = "") {
   return [
     ...bookHeader(book, "history", path ? `History of “${titles.get(path)}”` : "History"),
     h("p", { class: "muted small" },
-      "Every change, newest first, in the states readers see in Page history. ",
+      "Every change, newest first, in the states readers see on the book's History page. ",
       h("strong", { text: "Proposed" }), ": a reader's proposal or note, waiting for you. ",
       h("strong", { text: "Being edited" }), ": in the drafts; it goes to readers when you next publish. ",
       h("strong", { text: "Published" }), ": readers have it. ",

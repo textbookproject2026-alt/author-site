@@ -142,7 +142,7 @@ export const history = (book, query = {}) => call("author-history", { query: { b
 /**
  * What is proposed for the book (or one page): open proposed edits, notes and
  * suggestions, from the function's public /api/history, the same the book's readers
- * see in Page history. No sign-in; [] when it can't be had.
+ * see on the book's History page. No sign-in; [] when it can't be had.
  */
 /**
  * A declined proposal's change (batch 2c): { files: [{ path, before, after }] }.

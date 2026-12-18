@@ -535,18 +535,5 @@ mark.rv-note-hl { color: inherit; background: var(--portal-mark); border-bottom:
   .drafts-top > .btn, .drafts-preview .btn { flex: 1 1 auto; justify-content: center; }
 }
 
-/* Published versions (History): the readers' rows (quartz-edition-extras' tb-vrow), in this site's tokens. */
-.tb-versions .tb-vrow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.15rem 0.6rem; padding: 0.5rem 0; border-bottom: 1px solid var(--portal-border); overflow-wrap: anywhere; }
-.tb-versions .tb-vrow[data-minor] { display: none; }
-.tb-versions.show-minor .tb-vrow[data-minor] { display: flex; }
-.tb-vrow-date, .tb-vrow-page { font-weight: 700; }
-.tb-vrow-people { color: var(--portal-muted); }
-.tb-vrow-sum { font-family: var(--portal-font-text); }
-.tb-words { color: var(--portal-muted); white-space: nowrap; }
-.tb-words-add { color: color-mix(in srgb, #1A7F37 70%, var(--portal-ink)); font-weight: 700; }
-.tb-words-del { color: color-mix(in srgb, var(--portal-danger) 80%, var(--portal-ink)); font-weight: 700; }
-.tb-vrow-act { display: inline-flex; flex-wrap: wrap; gap: 0.35rem; margin-left: auto; }
-.tb-vrow-more[open] { flex-basis: 100%; }
-.tb-vrow-more > summary { color: var(--portal-accent); cursor: pointer; }
-.tb-vrow-more ol { margin: 0.25rem 0; padding-left: 1rem; }
-.tb-discussion { font-size: 0.9rem; }
+/* Published versions (History): the book's own /history page, framed; it says its height. */
+.book-history-frame { display: block; width: 100%; height: 32rem; margin: 0.5rem 0 1rem; border: 1px solid var(--portal-border); border-radius: 8px; background: var(--portal-bg, #fff); }
