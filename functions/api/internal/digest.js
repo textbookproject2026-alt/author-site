@@ -2,7 +2,8 @@
 // The suggest-edit Worker calls this from its five-minute jobs (lib/member.mjs
 // nudgeDigests). No secret, and harmless to call at any time: it does nothing before
 // DIGEST_HOUR (DIGEST_TZ local time), sends each member at most one digest per local
-// day (members.digest_day, set before sending), and words come only from the queue,
+// day (members.digest_day, set before sending) holding only items queued before that
+// day's DIGEST_HOUR:00 (sendCutoff; later ones wait for tomorrow's), and words come only from the queue,
 // which holds what the suggest-edit function said about each item.
 //
 // Each call: rows for members with emails off, no address, or no longer on that book
@@ -13,7 +14,7 @@
 // A member's first reader-item email since the switch carries the explanation of it
 // (withExplainer), marked digest_explained once Resend accepts it.
 import { UPSTREAM, allow, bookEntry, json, linkOrigin, now, sendMail } from "../../_lib/core.js";
-import { digestMail, digestSettings, localClock, withExplainer } from "../../_lib/digest.js";
+import { digestMail, digestSettings, localClock, sendCutoff, withExplainer } from "../../_lib/digest.js";
 
 const MEMBERS_PER_CALL = 5;
 const CHECKS_PER_CALL = 20;
@@ -21,9 +22,12 @@ const DIGESTS_PER_HOUR = 60;
 
 export async function onRequestPost({ request, env }) {
   const { tz, hour } = digestSettings(env);
-  const clock = localClock(now(), tz);
+  const t = now();
+  const clock = localClock(t, tz);
   if (clock.hour < hour) return json({ ok: true, sent: 0, why: "too early" });
   const today = clock.day;
+  // Only what was queued before today's sending time: later items are tomorrow's.
+  const cutoff = sendCutoff(t, { tz, hour });
 
   await env.DB.prepare(
     `DELETE FROM digest_queue WHERE member_id IN (SELECT id FROM members WHERE notify = 0 OR email IS NULL)
@@ -31,10 +35,10 @@ export async function onRequestPost({ request, env }) {
   ).run();
   const { results: due } = await env.DB.prepare(
     `SELECT m.id, m.email, m.digest_day, m.digest_explained, m.github FROM members m
-     WHERE (m.digest_day IS NULL OR m.digest_day <> ?) AND EXISTS (SELECT 1 FROM digest_queue q WHERE q.member_id = m.id)
+     WHERE (m.digest_day IS NULL OR m.digest_day <> ?) AND EXISTS (SELECT 1 FROM digest_queue q WHERE q.member_id = m.id AND q.queued_at < ?)
      ORDER BY m.id LIMIT ?`,
   )
-    .bind(today, MEMBERS_PER_CALL)
+    .bind(today, cutoff, MEMBERS_PER_CALL)
     .all();
 
   const open = new Map(); // "book#number" -> still open?
@@ -58,7 +62,7 @@ export async function onRequestPost({ request, env }) {
 
   let sent = 0;
   for (const m of due) {
-    const { results: rows } = await env.DB.prepare("SELECT book, number, kind, summary, paragraph FROM digest_queue WHERE member_id = ? ORDER BY book, queued_at").bind(m.id).all();
+    const { results: rows } = await env.DB.prepare("SELECT book, number, kind, summary, paragraph FROM digest_queue WHERE member_id = ? AND queued_at < ? ORDER BY book, queued_at").bind(m.id, cutoff).all();
     // Out of checks before this member's first item: they wait for the next call.
     if (open.size >= CHECKS_PER_CALL && rows.some((r) => !open.has(`${r.book}#${r.number}`))) break;
     // Claimed before anything is sent: a call alongside this one skips them.
@@ -89,8 +93,8 @@ export async function onRequestPost({ request, env }) {
     }
     sent++;
     if (!m.digest_explained) await env.DB.prepare("UPDATE members SET digest_explained = 1 WHERE id = ?").bind(m.id).run();
-    await env.DB.prepare("DELETE FROM digest_queue WHERE member_id = ? AND (book || '#' || number) IN (SELECT value FROM json_each(?))")
-      .bind(m.id, JSON.stringify(keep.map((r) => `${r.book}#${r.number}`)))
+    await env.DB.prepare("DELETE FROM digest_queue WHERE member_id = ? AND queued_at < ? AND (book || '#' || number) IN (SELECT value FROM json_each(?))")
+      .bind(m.id, cutoff, JSON.stringify(keep.map((r) => `${r.book}#${r.number}`)))
       .run();
   }
   return json({ ok: true, sent, due: due.length });

@@ -25,6 +25,8 @@ const rows = (command) => JSON.parse(sql(command))[0].results;
 
 let server;
 const NOW = Date.now();
+// Queued yesterday: before today's sending time whatever DIGEST_HOUR is (digests hold only earlier items).
+const EARLIER = NOW - 86_400_000;
 const ALEC = { id: "a1a1a1a1a1", email: "alec@example.org" };
 const BRANDON = { id: "b2b2b2b2b2" };
 
@@ -664,7 +666,7 @@ test("notify: when an email can't go now (Resend fails, or the hour's budget is 
 test("digest: one email a day per member, grouped by book; closed and deleted items dropped; an upstream error counts as open", async () => {
   const w = await readerWorld();
   const q = (book, number, kind, summary, paragraph) =>
-    w.db.prepare("INSERT INTO digest_queue (member_id, book, number, kind, summary, paragraph, queued_at) VALUES ('d1d1d1d1d1', ?, ?, ?, ?, ?, ?)").run(book, number, kind, summary, paragraph, NOW);
+    w.db.prepare("INSERT INTO digest_queue (member_id, book, number, kind, summary, paragraph, queued_at) VALUES ('d1d1d1d1d1', ?, ?, ?, ?, ?, ?)").run(book, number, kind, summary, paragraph, EARLIER);
   q("a-book", 5, "edit", "Fix <b>", 3);
   q("a-book", 9, "note", "closed now", null);
   q("b-book", 10, "note", "deleted", null);
@@ -695,7 +697,7 @@ test("digest: one email a day per member, grouped by book; closed and deleted it
 
 test("digest: a day with nothing still open sends nothing; emails-off, no-address and left-the-book rows are cleared; nothing before DIGEST_HOUR", async () => {
   const w = await readerWorld();
-  w.db.exec(`INSERT INTO digest_queue (member_id, book, number, kind, queued_at) VALUES ('d1d1d1d1d1', 'a-book', 20, 'note', ${NOW}), ('f1f1f1f1f1', 'a-book', 21, 'note', ${NOW}),
+  w.db.exec(`INSERT INTO digest_queue (member_id, book, number, kind, queued_at) VALUES ('d1d1d1d1d1', 'a-book', 20, 'note', ${EARLIER}), ('f1f1f1f1f1', 'a-book', 21, 'note', ${EARLIER}),
                ('a9a9a9a9a9', 'a-book', 21, 'note', ${NOW}), ('e1e1e1e1e1', 'b-book', 21, 'note', ${NOW});`);
   w.items[20] = { state: "closed" };
   assert.deepEqual(await w.digest(), { ok: true, sent: 0, due: 1 });
@@ -703,7 +705,7 @@ test("digest: a day with nothing still open sends nothing; emails-off, no-addres
   assert.deepEqual(w.queue(), []);
   // Before the hour: nothing at all, not even a check.
   const late = await readerWorld({ DIGEST_HOUR: "7", DIGEST_TZ: "Europe/Amsterdam" });
-  late.db.exec(`INSERT INTO digest_queue (member_id, book, number, kind, queued_at) VALUES ('d1d1d1d1d1', 'a-book', 22, 'note', ${NOW})`);
+  late.db.exec(`INSERT INTO digest_queue (member_id, book, number, kind, queued_at) VALUES ('d1d1d1d1d1', 'a-book', 22, 'note', ${EARLIER})`);
   const realNow = Date.now;
   Date.now = () => Date.parse("2026-12-17T05:30:00Z"); // 06:30 in Amsterdam
   try {
@@ -717,7 +719,7 @@ test("digest: a day with nothing still open sends nothing; emails-off, no-addres
 
 test("digest: a failed send keeps the rows and the day open, and the next call sends it", async () => {
   const w = await readerWorld();
-  w.db.exec(`INSERT INTO digest_queue (member_id, book, number, kind, summary, queued_at) VALUES ('d1d1d1d1d1', 'a-book', 30, 'note', 'hi', ${NOW})`);
+  w.db.exec(`INSERT INTO digest_queue (member_id, book, number, kind, summary, queued_at) VALUES ('d1d1d1d1d1', 'a-book', 30, 'note', 'hi', ${EARLIER})`);
   w.items[30] = {};
   w.resendDown = true;
   assert.equal((await w.digest()).sent, 0);
@@ -728,11 +730,48 @@ test("digest: a failed send keeps the rows and the day open, and the next call s
   assert.equal(w.queue().length, 0);
 });
 
+test("digest: only items queued before today's sending time; later ones wait for tomorrow's", async () => {
+  const w = await readerWorld({ DIGEST_HOUR: "7", DIGEST_TZ: "Europe/Amsterdam" });
+  const at = (iso) => Date.parse(iso);
+  const q = (number, iso) => w.db.prepare("INSERT INTO digest_queue (member_id, book, number, kind, summary, queued_at) VALUES ('d1d1d1d1d1', 'a-book', ?, 'note', ?, ?)").run(number, `n${number}`, at(iso));
+  const digestAt = async (iso) => {
+    const realNow = Date.now;
+    Date.now = () => at(iso);
+    try {
+      return await w.digest();
+    } finally {
+      Date.now = realNow;
+    }
+  };
+  // Left at 12:55 (Amsterdam) by a member with nothing else queued: not sent at 13:00.
+  q(70, "2026-12-18T11:55:00Z");
+  w.items[70] = {};
+  assert.deepEqual(await digestAt("2026-12-18T12:00:00Z"), { ok: true, sent: 0, due: 0 });
+  assert.deepEqual([w.mails.length, w.queue().length, w.day("d1d1d1d1d1")], [0, 1, null]);
+  // It goes at 07:05 the next morning.
+  assert.equal((await digestAt("2026-12-19T06:05:00Z")).sent, 1);
+  assert.match(w.mails[0].text, /n70/);
+  assert.deepEqual(w.queue(), []);
+  // One from 06:30 and one from 09:00: the 07:05 digest lists only the 06:30 one.
+  q(71, "2026-12-20T05:30:00Z");
+  q(72, "2026-12-20T08:00:00Z");
+  w.items[71] = {};
+  w.items[72] = {};
+  assert.equal((await digestAt("2026-12-20T06:05:00Z")).sent, 1);
+  assert.match(w.mails[1].text, /n71/);
+  assert.doesNotMatch(w.mails[1].text, /n72/);
+  assert.deepEqual(w.queue().map((r) => r.number), [72], "the 09:00 item stays queued");
+  assert.equal((await digestAt("2026-12-20T09:00:00Z")).sent, 0, "not again today");
+  assert.equal((await digestAt("2026-12-21T06:05:00Z")).sent, 1);
+  assert.match(w.mails[2].text, /n72/);
+  assert.deepEqual(w.queue(), []);
+});
+
 test("me: how you hear about reader items; no emails empties your queue; the registry's mentions_off follows (digest or off)", async () => {
   const w = await readerWorld();
   const t = token();
   w.db.exec(`INSERT INTO sessions (id_hash, member_id, created_at, expires_at, sid, last_active) VALUES ('${sha(t)}', 'd1d1d1d1d1', ${NOW}, ${NOW + 900000}, 'cdcdcdcdcdcdcdcd', ${NOW});
-             INSERT INTO digest_queue (member_id, book, number, kind, queued_at) VALUES ('d1d1d1d1d1', 'a-book', 40, 'note', ${NOW});`);
+             INSERT INTO digest_queue (member_id, book, number, kind, queued_at) VALUES ('d1d1d1d1d1', 'a-book', 40, 'note', ${EARLIER});`);
   const { onRequestGet, onRequestPost } = await import("../functions/api/me.js");
   const cookie = `__Host-tb_session=${t}`;
   const later = [];
@@ -798,7 +837,7 @@ test("explanation: the first immediate email after the switch carries it, once R
 
 test("explanation: a member's first digest carries it, People tab linked to the email's first book; a failed send leaves it owed", async () => {
   const w = await readerWorld({ explained: 0 });
-  w.db.exec(`INSERT INTO digest_queue (member_id, book, number, kind, summary, queued_at) VALUES ('d1d1d1d1d1', 'b-book', 60, 'note', 'b', ${NOW}), ('d1d1d1d1d1', 'a-book', 61, 'note', 'a', ${NOW});`);
+  w.db.exec(`INSERT INTO digest_queue (member_id, book, number, kind, summary, queued_at) VALUES ('d1d1d1d1d1', 'b-book', 60, 'note', 'b', ${EARLIER}), ('d1d1d1d1d1', 'a-book', 61, 'note', 'a', ${EARLIER});`);
   w.items[60] = {};
   w.items[61] = {};
   w.resendDown = true;
@@ -812,7 +851,7 @@ test("explanation: a member's first digest carries it, People tab linked to the 
   assert.ok(m.text.indexOf("How these emails work now") < m.text.indexOf("Readers sent"), "above the items");
   assert.match(m.html, /you&#39;re @mentioned/);
   assert.equal(w.explained("d1d1d1d1d1"), 1);
-  w.db.exec(`UPDATE members SET digest_day = '2000-01-01'; INSERT INTO digest_queue (member_id, book, number, kind, queued_at) VALUES ('d1d1d1d1d1', 'a-book', 62, 'note', ${NOW});`);
+  w.db.exec(`UPDATE members SET digest_day = '2000-01-01'; INSERT INTO digest_queue (member_id, book, number, kind, queued_at) VALUES ('d1d1d1d1d1', 'a-book', 62, 'note', ${EARLIER});`);
   w.items[62] = {};
   await w.digest();
   assert.doesNotMatch(w.mails[1].text, /How these emails work now/);
