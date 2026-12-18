@@ -1217,6 +1217,41 @@ test("history: the book's changes in this site, paged, in the states readers see
   assert.deepEqual(lastCall("author-history").query, { book: "a-book", page: "2" });
 });
 
+test("history: the published versions readers see (the book's history.json), rows as Page history's; Read and Changes on the book", async () => {
+  // The fixture book on a platform address (this site's CSP allows those), its history.json served from there.
+  const V = (id, sha, extra) => ({ id, sha: sha.repeat(40), date: id.slice(0, 10), added: 3, removed: 1, changes: [], ...extra });
+  const HIST = { version: 2, releases: [], declined: [], pages: [
+    { path: "/chapters/chapter-01", source: CH1_PATH, title: "Chapter 1", waiting: [], versions: [
+      V("2026-12-16-2", "c", { minor: true, added: 0, removed: 0, changes: [{ date: "2026-12-16", who: "Ann Author", role: "author", summary: "Bold a term" }] }),
+      V("2026-12-16", "b", { base: "a".repeat(40), changes: [{ date: "2026-12-15", who: "Jo Reader", role: "contributor", summary: "Plainer wording", pr: 16 }, { date: "2026-12-15", who: "Ann Author", role: "author", summary: "Tidy" }] }),
+      V("2026-11-12", "a", { added: 161, removed: 0 }),
+    ] },
+  ] };
+  stub.s.books = [{ ...BOOK, domain: "a-book.pages.dev" }];
+  await page.route("https://a-book.pages.dev/.well-known/history.json", (route) => route.fulfill({ json: HIST, headers: { "access-control-allow-origin": "*" } }));
+  try {
+    await signIn();
+    await page.goto(`${origin}/#/a-book/history/${encodeURIComponent(CH1_PATH)}`);
+    await page.getByRole("heading", { name: "Published versions" }).waitFor();
+    const rows = page.locator(".tb-versions > .tb-vrow");
+    assert.equal(await rows.count(), 3);
+    assert.equal(await rows.nth(0).isVisible(), false, "minor versions hidden until asked for");
+    const first = rows.nth(1);
+    assert.match(await first.textContent(), /^16 Dec 2026Jo Reader Contributor, Ann Author AuthorPlainer wording\+1 more.*discussion.*\+3 \/ −1 words/);
+    assert.equal(await first.getByRole("link", { name: "Read" }).getAttribute("href"), "https://a-book.pages.dev/chapters/chapter-01?version=2026-12-16");
+    assert.equal(await first.getByRole("link", { name: "Changes" }).getAttribute("href"), "https://a-book.pages.dev/chapters/chapter-01?changes=2026-12-16");
+    // Restore stays the authors' own: the revision screen, at that published version.
+    assert.equal(await first.getByRole("link", { name: "Restore…" }).getAttribute("href"), `#/a-book/revision/${"b".repeat(40)}/${encodeURIComponent(CH1_PATH)}`);
+    assert.equal(await rows.nth(2).locator(".tb-vrow-sum").textContent(), "First published");
+    await page.getByLabel("Show minor changes").check();
+    assert.equal(await rows.nth(0).isVisible(), true);
+    // Every saved change is still listed below, as before.
+    await page.getByRole("heading", { name: "Every saved change" }).waitFor();
+  } finally {
+    await page.unroute("https://a-book.pages.dev/.well-known/history.json");
+  }
+});
+
 test("history: a page's, from the editor; Restore opens the old text in the editor, which saves it on the drafts as they are now", async () => {
   await signIn();
   await openEditor();

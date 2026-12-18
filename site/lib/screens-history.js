@@ -19,6 +19,85 @@ import { renderChapter } from "./preview.js";
 import { renderDiff, renderPatch } from "./diff.js";
 import { contentsLineFor, forgetCount, rawText, titlesFrom } from "./drafts.js";
 
+// --- Published versions (history redesign, 18 Dec 2026) --------------------------------------
+// The same versions, rows and views readers have in Page history and on the book's /history:
+// one row per publish (date, people, what they said, +n / −n words), read from the book's
+// own history.json. Read, Changes and Compare open the reader's views on the book's site,
+// so there is one diff to keep, not three. Everything below it on this screen (what is being
+// edited, Restore, what readers proposed, Declined) is the authors' own and stays as it was.
+const ROLES = { author: "Author", editor: "Editor", contributor: "Contributor" };
+const SHOWN = 50;
+const shortDay = (d) => new Date(`${String(d).slice(0, 10)}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+
+/** The book's history.json (version 2), from its site; null when it can't be had or is older. */
+async function bookHistory(book) {
+  // Only the platform's own book sites (this site's connect-src allows no others).
+  if (!/(^|\.)confused4now\.org$|\.pages\.dev$/.test(book.domain ?? "")) return null;
+  try {
+    const res = await fetch(`https://${book.domain}/.well-known/history.json`);
+    const data = res.ok ? await res.json() : null;
+    return data?.version === 2 && Array.isArray(data.pages) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+const people = (changes) => {
+  const seen = new Map();
+  for (const c of changes) if (c.who && !seen.has(c.who.toLowerCase())) seen.set(c.who.toLowerCase(), c);
+  return [...seen.values()];
+};
+
+/** One version: the reader's row, plus Restore (the authors' own) on a page's history. */
+function versionRow(book, page, v, { withPage, slug }) {
+  const site = `https://${book.domain}${page.path}`;
+  const ppl = people(v.changes);
+  const first = v.changes[0]?.summary ?? (v.base ? "Text changed" : "First published");
+  const discussion = (c) => (c.pr ? `https://github.com/${book.repo}/pull/${c.pr}` : c.issue ? `https://github.com/${book.repo}/issues/${c.issue}` : null);
+  const more = v.changes.length > 1 || (v.changes[0] && discussion(v.changes[0]))
+    ? h("details", { class: "tb-vrow-more" },
+      h("summary", { text: v.changes.length > 1 ? `+${v.changes.length - 1} more` : "details" }),
+      h("ol", {}, v.changes.map((c) => h("li", { class: "tb-vchange" },
+        h("span", { class: "tb-vrow-sum", text: c.summary }),
+        c.who ? h("span", { class: "tb-vrow-people" }, ` ${c.who} `, c.role ? h("span", { class: "badge", text: ROLES[c.role] }) : null) : null,
+        ` ${shortDay(c.date)}`,
+        discussion(c) ? h("a", { class: "tb-discussion", href: discussion(c), target: "_blank", rel: "noopener", text: " discussion" }) : null))))
+    : null;
+  return h("li", { class: "tb-vrow", ...(v.minor ? { "data-minor": "" } : {}) },
+    h("span", { class: "tb-vrow-date", text: shortDay(v.date) }),
+    withPage ? h("a", { class: "tb-vrow-page", href: `#/${slug}/history/${enc(page.source)}`, text: page.title }) : null,
+    ppl.length ? h("span", { class: "tb-vrow-people" }, ppl.flatMap((p, i) => [i ? ", " : "", p.who, " ", p.role ? h("span", { class: "badge", text: ROLES[p.role] }) : null])) : null,
+    h("span", { class: "tb-vrow-sum", text: first }),
+    more,
+    h("span", { class: "tb-words" }, h("span", { class: "tb-words-add", text: `+${v.added}` }), " / ", h("span", { class: "tb-words-del", text: `−${v.removed}` }), " words"),
+    v.minor ? h("span", { class: "badge", text: "minor" }) : null,
+    h("span", { class: "tb-vrow-act" },
+      h("a", { class: "btn", href: `${site}?version=${encodeURIComponent(v.id)}`, target: "_blank", rel: "noopener", text: "Read" }),
+      h("a", { class: "btn", href: `${site}?changes=${encodeURIComponent(v.id)}`, target: "_blank", rel: "noopener", text: "Changes" }),
+      withPage ? null : h("a", { class: "btn link", href: `#/${slug}/revision/${v.sha}/${enc(v.path ?? page.source)}`, text: "Restore…" })));
+}
+
+/** "Published versions": what readers have seen, newest first, minor ones behind a checkbox. */
+async function publishedSection(book, slug, path) {
+  const hist = await bookHistory(book);
+  if (!hist) return null;
+  const pages = path ? hist.pages.filter((p) => p.source === path) : hist.pages;
+  const rows = pages.flatMap((p) => p.versions.map((v) => ({ p, v })))
+    .sort((a, b) => b.v.date.localeCompare(a.v.date) || b.v.id.localeCompare(a.v.id));
+  if (!rows.length) return null;
+  const list = h("ol", { class: "list tb-versions" }, rows.slice(0, SHOWN).map(({ p, v }) => versionRow(book, p, v, { withPage: !path, slug })));
+  const minor = h("input", { type: "checkbox", id: "show-minor" });
+  minor.addEventListener("change", () => list.classList.toggle("show-minor", minor.checked));
+  const page = path ? pages[0] : null;
+  return h("section", { "aria-labelledby": "published-h" },
+    h("h2", { id: "published-h", text: "Published versions" }),
+    h("p", { class: "muted small" }, "What readers have seen, one row per publish, as they see it in Page history. ",
+      page ? h("a", { href: `https://${book.domain}${page.path}?changes=${encodeURIComponent(page.versions[0]?.id ?? "")}`, target: "_blank", rel: "noopener", text: "Compare versions on the book" }) : h("a", { href: `https://${book.domain}/history`, target: "_blank", rel: "noopener", text: "The book's history page" }), "."),
+    h("label", { class: "inline", for: "show-minor" }, minor, " Show minor changes"),
+    list,
+    rows.length > SHOWN ? h("p", { class: "muted small" }, `And ${rows.length - SHOWN} older. `, h("a", { href: `https://${book.domain}/history`, target: "_blank", rel: "noopener", text: "All of them on the book's history page" })) : null);
+}
+
 /** Page titles for this screen: the front page's Contents, as readers and the drafts have it. */
 const titlesOf = async (book) => {
   const [live, drafts] = await Promise.all([
@@ -142,7 +221,7 @@ async function declinedSection(slug, path, titles) {
 export async function historyScreen(slug, path = "") {
   const book = await bookBySlug(slug);
   const [first, titles, open] = await Promise.all([history(slug, { path: path || undefined }), titlesOf(book), proposed(slug, path)]);
-  const declined = await declinedSection(slug, path, titles);
+  const [declined, published] = await Promise.all([declinedSection(slug, path, titles), publishedSection(book, slug, path)]);
   const list = h("ul", { class: "list history" });
   const more = h("div", { class: "actions" });
   let page = 1;
@@ -180,6 +259,8 @@ export async function historyScreen(slug, path = "") {
       h("strong", { text: "Published" }), ": readers have it. ",
       h("strong", { text: "Declined" }), ": you or someone on the book decided against it, and said why."),
     open.length ? h("ul", { class: "list history proposed" }, open.map((it) => proposedLine(slug, it))) : null,
+    published,
+    published ? h("h2", { text: "Every saved change" }) : null,
     first.commits.length ? list : h("p", { class: "muted", text: "No changes yet." }),
     more,
     declined,
