@@ -1310,7 +1310,7 @@ test("privacy: the first-visit note, OK closes it for good; the footer links Pri
   });
   await page.reload();
   const note = page.getByRole("region", { name: "Privacy" });
-  await note.getByText("No tracking cookies. Margin comments are provided by Hypothes.is, which may set its own cookies.").waitFor();
+  await note.getByText("No tracking cookies. Margin comments are coming soon for classes.").waitFor();
   assert.equal(await note.getByRole("link", { name: "Privacy" }).getAttribute("href"), "https://confused4now.org/privacy");
   await note.getByRole("button", { name: "OK" }).click();
   assert.equal(await note.count(), 0);

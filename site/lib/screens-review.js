@@ -34,6 +34,7 @@
 // aside, to swap in. File names are never shown: a proposal's title has its page's name
 // in it ("Edit ¶3 of chapter-01.md"), said here with the chapter's title.
 
+import { guardLeaving } from "./leave.js";
 import { h, clear, busy, note, errorNote, plural } from "./dom.js";
 import { read, act } from "./api.js";
 import { bookBySlug, bookHeader, rawUrl } from "./books.js";
@@ -486,7 +487,7 @@ export async function reviewScreen(slug, path, focus = null) {
   const placed = reanchor(v.paragraphs, kept.edits);
   edState = { slug, path, edits: placed.kept, lost: [...(kept.lost ?? []), ...placed.lost], open: kept.open ?? null };
   saveEdits(slug, path, edState);
-  guardLeaving(stage);
+  guardLeaving(stage, unsaved, MESSAGE);
   focusNow = restore ? null : focus;
   await draw(stage, book, v, new Set([...(restore?.ticked ?? []), ...edState.edits.flatMap((e) => e.took ?? [])]), null, restore);
   return [...bookHeader(book, "drafts", `Review: ${title}`), stage];
@@ -503,42 +504,14 @@ const unsaved = () => edState.edits.length > 0 || Boolean(edState.open?.dirty);
 
 /**
  * Leaving the review with edits not saved to the drafts asks first: a reload or closing
- * the tab (beforeunload), and going elsewhere in the site (the hash). They are kept in this
- * browser either way. Listened for from here, as this module loads: before the site's own
- * hashchange listener, which starts drawing the next screen at once.
+ * the tab, and going elsewhere in the site (lib/leave.js, which app.js loads before its
+ * router). They are kept in this browser either way.
  */
 // Whether the last thing the author did was press a key (the pencil follows the keyboard's focus).
 let byKeys = false;
 globalThis.document?.addEventListener?.("keydown", () => (byKeys = true), { capture: true });
 globalThis.document?.addEventListener?.("pointerdown", () => (byKeys = false), { capture: true });
-let guarded = null; // { stage, here, back }: the review on screen
-function guardLeaving(stage) {
-  guarded = { stage, here: location.hash, back: false };
-}
-globalThis.window?.addEventListener?.("beforeunload", (e) => {
-  if (guarded?.stage.isConnected && unsaved()) {
-    e.preventDefault();
-    e.returnValue = "";
-  }
-});
-globalThis.window?.addEventListener?.("hashchange", (e) => {
-  const g = guarded;
-  if (!g?.stage.isConnected) return;
-  if (g.back) {
-    g.back = false;
-    e.stopImmediatePropagation();
-    return;
-  }
-  if (location.hash === g.here || !unsaved()) {
-    g.here = location.hash;
-    return;
-  }
-  if (!window.confirm("Your paragraph edits aren't saved to the drafts yet. Leave anyway? They're kept in this browser for when you come back.")) {
-    e.stopImmediatePropagation();
-    g.back = true;
-    location.hash = g.here;
-  }
-}, true);
+const MESSAGE = "Your paragraph edits aren't saved to the drafts yet. Leave anyway? They're kept in this browser for when you come back.";
 
 async function draw(stage, book, v, ticked, said, restore = null) {
   const slug = book.slug;
