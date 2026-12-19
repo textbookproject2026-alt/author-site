@@ -75,8 +75,27 @@ export function savedAt() {
  * another page a Fix link to its line (`href(path, line)`), named by `title(path)`.
  * `problems` are lint.js's ({ line, rule, words, context }, with `path` when several pages).
  */
+/**
+ * One item for a page's run of "two heading styles" (MD003): it comes from one line near
+ * the top that reads as a heading (text straight above a --- line, often above the page's
+ * settings block), which makes every # heading after it look like the other style. Said
+ * once, at line 1, with what to look for, instead of once per heading.
+ */
+export function headingStyleOnce(problems) {
+  const runs = new Map();
+  for (const p of problems) if (p.rule === "MD003") runs.set(p.path ?? "", (runs.get(p.path ?? "") ?? 0) + 1);
+  const said = new Set();
+  return problems.flatMap((p) => {
+    if (p.rule !== "MD003" || runs.get(p.path ?? "") < 3) return [p];
+    if (said.has(p.path ?? "")) return [];
+    said.add(p.path ?? "");
+    return [{ ...p, line: 1, range: null, context: "",
+      words: `A line near the top reads as a heading: text straight above a line of --- (for instance above the page's settings, between --- lines). That makes all ${runs.get(p.path ?? "")} of the page's # headings look like a second style. Move that line below the settings, or put a blank line under it.` }];
+  });
+}
+
 export function lintView(problems, { go, href, title = () => "" } = {}) {
-  return h("ol", { class: "lint-list" }, problems.map((p) => h("li", {},
+  return h("ol", { class: "lint-list" }, headingStyleOnce(problems).map((p) => h("li", {},
     h("span", {}, p.path ? [h("strong", { text: title(p.path) }), ", "] : null, `line ${p.line}: `, p.words,
       p.context ? [" ", h("span", { class: "muted small", text: `(“${p.context.slice(0, 80)}”)` })] : null),
     " ",

@@ -19,7 +19,7 @@ import { own } from "./auth.js";
 import { bookBySlug, bookHeader, pageSlug } from "./books.js";
 import { renderDiff } from "./diff.js";
 import { REST, draftItems, discardOf, forgetCount, itemWords, readerItems, rowsOf } from "./drafts.js";
-import { lintView } from "./screens-shared.js";
+import { headingStyleOnce, lintView } from "./screens-shared.js";
 import { ruleWords } from "./lint.js";
 import { PREVIEW_WORDS, draftsPreview, jobs, previewState, registryBook } from "./public.js";
 import { publishChapterButton } from "./publish-chapter.js";
@@ -242,16 +242,18 @@ function publishAll(book, state, pub, n) {
       const mine = p.lint.filter((x) => readersPage(x.path));
       const behind = p.lint.length - mine.length;
       const more = (p.lint_count ?? p.lint.length) - p.lint.length;
+      // A run of "two heading styles" is one problem (headingStyleOnce), and counted as one.
+      const count = (p.lint_count ?? p.lint.length) - (mine.length - headingStyleOnce(mine).length);
       if (p.lint.length) {
         checks.push(h("section", { class: "check bad", "aria-label": "Formatting" },
-          h("h3", { text: `Formatting: ${plural(p.lint_count ?? p.lint.length, "problem")} to fix` }),
+          h("h3", { text: `Formatting: ${plural(count, "problem")} to fix` }),
           mine.length ? lintView(mine.map((x) => ({ ...x, words: ruleWords(x.rule, x.description) })), {
             href: (path, line) => `#/${slug}/edit/${encodeURIComponent(path)}/line/${line}`,
             title: (path) => titles.get(path),
           }) : null,
           behind ? h("p", { class: "muted small", text: `${plural(behind, "problem")} in the book's behind-the-scenes files, which the author site doesn't edit: tell the technical contact.` }) : null,
           more > 0 ? h("p", { class: "muted small", text: `…and ${more} more after these.` }) : null));
-        reason = `Fix the ${plural(p.lint_count ?? p.lint.length, "formatting problem")} first.`;
+        reason = `Fix the ${plural(count, "formatting problem")} first.`;
       } else checks.push(h("p", { class: "check ok", text: "✓ Formatting: nothing to fix." }));
       const dead = p.links?.dead ?? [];
       if (dead.length) {
