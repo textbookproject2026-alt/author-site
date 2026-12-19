@@ -14,7 +14,10 @@ site/                    what Cloudflare Pages serves (the output directory)
   index.html             the shell; <meta name="tb-api"> is the function's /api/ URL
   theme-init.js          applies the stored light/dark choice before first paint
   styles.css             the platform's palette and type, as --portal-* tokens
-  app.js                 routes (#/…) and the header
+  app.js                 routes (#/…) and the header; the screens load on first use (lib/screens.js)
+  dist/                  what index.html loads: app.js and its imports bundled by esbuild
+                         (npm run bundle; CI fails if it is out of date)
+  lib/leave.js           "Leave anyway?" for a screen with unsaved work, before the router
   lib/api.js             the author endpoints; the identity token on every call
   lib/auth.js            GitHub sign-in (popup), kept in sessionStorage only
   lib/books.js           the author's books, and the book header and tabs

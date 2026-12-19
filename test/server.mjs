@@ -14,8 +14,12 @@ export function pagesHeaders() {
     .map((l) => [l.slice(0, l.indexOf(":")), l.slice(l.indexOf(":") + 1).trim()]));
 }
 
-/** Resolves to { origin, close }. */
-export async function startServer() {
+/**
+ * Resolves to { origin, close }. `bundle: false` (the default) serves index.html with the
+ * plain modules (site/app.js) instead of the esbuild bundle (dist/app.js), so a test can
+ * reach a module's exports as the page uses them; the bundle has its own test.
+ */
+export async function startServer({ bundle = false } = {}) {
   const headers = pagesHeaders();
   const server = createServer((req, res) => {
     let path = normalize(decodeURIComponent(new URL(req.url, "http://x").pathname)).replace(/^\/+/, "");
@@ -26,7 +30,8 @@ export async function startServer() {
       return res.end();
     }
     res.writeHead(200, { "Content-Type": TYPES[extname(file)] ?? "application/octet-stream", ...headers });
-    res.end(readFileSync(file));
+    const body = readFileSync(file);
+    res.end(path === "index.html" && !bundle ? body.toString().replace('src="dist/app.js"', 'src="app.js"') : body);
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   return { origin: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };

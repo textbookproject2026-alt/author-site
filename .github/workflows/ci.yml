@@ -1,5 +1,6 @@
 # The browser tests on every pull request and push to main.
 #   site       test/site.test.mjs: every screen against stubbed endpoints, with the CSP;
+#              test/bundle.test.mjs: the same site from its esbuild bundle (site/dist);
 #              test/phone-audit.test.mjs: the phone audit on every screen (batch 2b)
 #   questions  test/questions.test.mjs: the converter's Python in real Pyodide, byte for
 #              byte against the same Python run here. Needs authoring-assistant readable
@@ -28,7 +29,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright-core install --with-deps chromium
-      - run: node --test --test-concurrency=1 test/site.test.mjs test/contents.test.mjs test/phone-audit.test.mjs test/functions.test.mjs test/ip-hash.test.mjs
+      - name: site/dist is the bundle of the sources (npm run bundle)
+        run: |
+          npm run bundle
+          git add -N site/dist
+          git diff --exit-code --stat -- site/dist || { echo "::error::site/dist is out of date: run npm run bundle and commit it"; exit 1; }
+      - run: node --test --test-concurrency=1 test/site.test.mjs test/bundle.test.mjs test/contents.test.mjs test/phone-audit.test.mjs test/functions.test.mjs test/ip-hash.test.mjs
 
   questions:
     runs-on: ubuntu-latest
@@ -64,7 +70,7 @@ jobs:
     timeout-minutes: 2
     steps:
       - run: |
-          for f in app.js lib/screens-books.js styles.css; do
+          for f in dist/app.js lib/screens-books.js styles.css; do
             cc=$(curl -sfI "https://author.confused4now.org/$f" | tr -d '\r' | awk -F': ' 'tolower($1)=="cache-control"{print $2}')
             echo "$f: $cc"
             [ "$cc" = "no-cache" ] || { echo "::error::author.confused4now.org/$f is served with Cache-Control '$cc', not _headers' no-cache"; exit 1; }

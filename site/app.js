@@ -32,23 +32,15 @@
 
 import { h, clear, busy, errorNote } from "./lib/dom.js";
 import { acceptInvitation, consumeLink, githubSigninOn, identity, invitation, loadMe, onChange, own, requestLink, signInWithGitHub, signOut } from "./lib/auth.js";
-import { booksScreen, chaptersScreen, chapterScreen } from "./lib/screens-books.js";
-import { importScreen } from "./lib/screens-import.js";
-import { tidyScreen, tidyAllScreen } from "./lib/screens-tidy.js";
-import { editScreen } from "./lib/screens-edit.js";
-import { bookSettingsScreen, settingsScreen } from "./lib/screens-settings.js";
-import { peopleScreen } from "./lib/screens-people.js";
-import { newTestBookScreen } from "./lib/screens-test-book.js";
-import { historyScreen, revisionScreen } from "./lib/screens-history.js";
-import { creditsScreen } from "./lib/screens-credits.js";
-import { suggestionScreen } from "./lib/screens-suggestion.js";
+// The screens behind sign-in load when first needed (lib/screens.js), so the sign-in
+// check starts at once on a cold load instead of after every screen's module.
 import { privacyNote } from "./lib/privacy.js";
-import { newChapterScreen, newConceptScreen } from "./lib/screens-new.js";
-import { draftsScreen } from "./lib/screens-drafts.js";
-import { reviewScreen } from "./lib/screens-review.js";
-import { reviewRestScreen } from "./lib/screens-review-rest.js";
-import { proposalScreen } from "./lib/screens-proposal.js";
-import { revokeScreen, signedInScreen } from "./lib/screens-sessions.js";
+// Before the router's own hashchange listener (below), so it can keep a screen with
+// unsaved work on screen: listeners on window run in the order they were added.
+import "./lib/leave.js";
+
+let screensP = null;
+const S = () => (screensP ??= import("./lib/screens.js"));
 
 const main = document.getElementById("main");
 
@@ -278,33 +270,34 @@ async function invitationScreen(kind, token) {
   return [h("h1", { text: `Join ${info.title}` }), h("p", { class: "muted", text: `${info.inviter} invited you to work on it.` }), form, status];
 }
 
+// Each screen is given the screens module (s), loaded once on first use.
 const ROUTES = [
-  [/^$/, () => booksScreen()],
-  [/^settings$/, () => settingsScreen()],
-  [/^new-test-book$/, () => {
-    if (identity()?.is_maintainer) return newTestBookScreen();
+  [/^$/, (s) => s.booksScreen()],
+  [/^settings$/, (s) => s.settingsScreen()],
+  [/^new-test-book$/, (s) => {
+    if (identity()?.is_maintainer) return s.newTestBookScreen();
     location.hash = "#/";
     return [];
   }],
-  [/^signed-in$/, () => signedInScreen()],
-  [/^([a-z0-9-]+)$/, (book) => chaptersScreen(book)],
-  [/^([a-z0-9-]+)\/chapter\/(.+)$/, (book, path) => chapterScreen(book, decodeURIComponent(path))],
-  [/^([a-z0-9-]+)\/edit\/([^/]+)(?:\/line\/(\d+))?$/, (book, path, line) => editScreen(book, decodeURIComponent(path), line ? Number(line) : null)],
-  [/^([a-z0-9-]+)\/tidy\/(.+)$/, (book, path) => tidyScreen(book, decodeURIComponent(path))],
-  [/^([a-z0-9-]+)\/tidy-all\/(glossary|concepts)(?:\/(\d+))?$/, (book, kind, n) => tidyAllScreen(book, kind, n ? Number(n) : 0)],
-  [/^([a-z0-9-]+)\/import$/, (book) => importScreen(book)],
-  [/^([a-z0-9-]+)\/new\/chapter$/, (book) => newChapterScreen(book)],
-  [/^([a-z0-9-]+)\/new\/concept$/, (book) => newConceptScreen(book)],
-  [/^([a-z0-9-]+)\/(?:drafts|waiting|publish|change\/\d+)$/, (book) => draftsScreen(book)],
-  [/^([a-z0-9-]+)\/review-rest$/, (book) => reviewRestScreen(book)],
-  [/^([a-z0-9-]+)\/review\/(.+?)(?:\/change\/(\d+))?$/, (book, path, n) => reviewScreen(book, decodeURIComponent(path), n ? Number(n) : null)],
-  [/^([a-z0-9-]+)\/proposal\/(\d+)$/, (book, n) => proposalScreen(book, Number(n))],
-  [/^([a-z0-9-]+)\/suggestion\/(\d+)$/, (book, n) => suggestionScreen(book, Number(n))],
-  [/^([a-z0-9-]+)\/people$/, (book) => peopleScreen(book)],
-  [/^([a-z0-9-]+)\/settings$/, (book) => bookSettingsScreen(book)],
-  [/^([a-z0-9-]+)\/credits(?:\/(.+))?$/, (book, path) => creditsScreen(book, path ? decodeURIComponent(path) : "")],
-  [/^([a-z0-9-]+)\/history(?:\/(.+))?$/, (book, path) => historyScreen(book, path ? decodeURIComponent(path) : "")],
-  [/^([a-z0-9-]+)\/revision\/([0-9a-f]{40})(?:\/(.+))?$/, (book, sha, path) => revisionScreen(book, sha, path ? decodeURIComponent(path) : "")],
+  [/^signed-in$/, (s) => s.signedInScreen()],
+  [/^([a-z0-9-]+)$/, (s, book) => s.chaptersScreen(book)],
+  [/^([a-z0-9-]+)\/chapter\/(.+)$/, (s, book, path) => s.chapterScreen(book, decodeURIComponent(path))],
+  [/^([a-z0-9-]+)\/edit\/([^/]+)(?:\/line\/(\d+))?$/, (s, book, path, line) => s.editScreen(book, decodeURIComponent(path), line ? Number(line) : null)],
+  [/^([a-z0-9-]+)\/tidy\/(.+)$/, (s, book, path) => s.tidyScreen(book, decodeURIComponent(path))],
+  [/^([a-z0-9-]+)\/tidy-all\/(glossary|concepts)(?:\/(\d+))?$/, (s, book, kind, n) => s.tidyAllScreen(book, kind, n ? Number(n) : 0)],
+  [/^([a-z0-9-]+)\/import$/, (s, book) => s.importScreen(book)],
+  [/^([a-z0-9-]+)\/new\/chapter$/, (s, book) => s.newChapterScreen(book)],
+  [/^([a-z0-9-]+)\/new\/concept$/, (s, book) => s.newConceptScreen(book)],
+  [/^([a-z0-9-]+)\/(?:drafts|waiting|publish|change\/\d+)$/, (s, book) => s.draftsScreen(book)],
+  [/^([a-z0-9-]+)\/review-rest$/, (s, book) => s.reviewRestScreen(book)],
+  [/^([a-z0-9-]+)\/review\/(.+?)(?:\/change\/(\d+))?$/, (s, book, path, n) => s.reviewScreen(book, decodeURIComponent(path), n ? Number(n) : null)],
+  [/^([a-z0-9-]+)\/proposal\/(\d+)$/, (s, book, n) => s.proposalScreen(book, Number(n))],
+  [/^([a-z0-9-]+)\/suggestion\/(\d+)$/, (s, book, n) => s.suggestionScreen(book, Number(n))],
+  [/^([a-z0-9-]+)\/people$/, (s, book) => s.peopleScreen(book)],
+  [/^([a-z0-9-]+)\/settings$/, (s, book) => s.bookSettingsScreen(book)],
+  [/^([a-z0-9-]+)\/credits(?:\/(.+))?$/, (s, book, path) => s.creditsScreen(book, path ? decodeURIComponent(path) : "")],
+  [/^([a-z0-9-]+)\/history(?:\/(.+))?$/, (s, book, path) => s.historyScreen(book, path ? decodeURIComponent(path) : "")],
+  [/^([a-z0-9-]+)\/revision\/([0-9a-f]{40})(?:\/(.+))?$/, (s, book, sha, path) => s.revisionScreen(book, sha, path ? decodeURIComponent(path) : "")],
 ];
 
 let seq = 0;
@@ -312,7 +305,7 @@ const OPEN_ROUTES = [
   [/^link\/([A-Za-z0-9_-]{43})$/, (t) => linkScreen(t)],
   [/^invite\/([A-Za-z0-9_-]{43})$/, (t) => invitationScreen("invite", t)],
   [/^claim\/([A-Za-z0-9_-]{43})$/, (t) => invitationScreen("claim", t)],
-  [/^revoke\/([A-Za-z0-9_-]{43})$/, (t) => revokeScreen(t)],
+  [/^revoke\/([A-Za-z0-9_-]{43})$/, async (t) => (await S()).revokeScreen(t)],
 ];
 
 async function route() {
@@ -343,7 +336,9 @@ async function route() {
   }
   clear(main, busy("Loading…"));
   try {
-    const nodes = await match[1](...match[0].slice(1));
+    const s = await S();
+    if (mine !== seq) return; // moved on while the screens loaded: only the newest draws
+    const nodes = await match[1](s, ...match[0].slice(1));
     if (mine !== seq) return; // the author has already moved on
     clear(main, ...[nodes].flat());
     const h1 = main.querySelector("h1");
